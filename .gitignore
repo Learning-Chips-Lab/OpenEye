@@ -306,4 +306,6 @@ literature/*
 # coding assistance
 *.vscode
 CLAUDE.md
+AGENTS.md
 notes.md
+plans/*
