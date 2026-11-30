@@ -188,12 +188,12 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             output_size  = 10
             model.add(tf.keras.layers.Dense(units=output_size, use_bias = True))
         case "FC":
-            model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(inputsize_x, inputsize_y, channels), strides = strides))
+            #model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(inputsize_x, inputsize_y, channels), strides = strides))
             #model.add(tf.keras.layers.MaxPooling2D(pool_size = (2, 2), strides=(2, 2), padding="valid"))
-            model.add(tf.keras.layers.Flatten())
+            #model.add(tf.keras.layers.Flatten())
             #model.add(tf.keras.layers.Dense(units=10, use_bias = True))
-            model.add(tf.keras.layers.Dense(units=outputsize, use_bias = True))
-            #model.add(tf.keras.layers.Dense(input_shape=(1,1,inputsize_x), units=outputsize, use_bias = True))
+            #model.add(tf.keras.layers.Dense(units=outputsize, use_bias = True))
+            model.add(tf.keras.layers.Dense(input_shape=(1,1,inputsize_x), units=outputsize, use_bias = True))
         case "MNIST":
             x_axis = 28
             y_axis = 28
@@ -268,7 +268,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             channels = 16
             outputsize = 1000
             # Block 1
-            model.add(tf.keras.layers.Conv2D(int(64 * alpha), (3, 3), activation='relu', padding='same', input_shape=(inputsize_x, inputsize_y, channels)))
+            """model.add(tf.keras.layers.Conv2D(int(64 * alpha), (3, 3), activation='relu', padding='same', input_shape=(inputsize_x, inputsize_y, channels)))
             #model.add(tf.keras.layers.Conv2D(int(64 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2)))
 
@@ -289,10 +289,13 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             #model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
-            model.add(tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2)))
+            model.add(tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2)))"""
 
+            inputsize_x = 32
+            inputsize_y = 32
+            channels = 128
             # Block 5
-            model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
+            model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same', input_shape=(inputsize_x, inputsize_y, channels)))
             model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             #model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))

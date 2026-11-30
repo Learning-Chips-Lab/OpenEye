@@ -345,7 +345,7 @@ class LayerParameters:
             raise ValueError("Can't fit model, kernel size must be adjusted.")
 
         # === MASKING PHASE 1: Handle non-aligned output width ===
-        needed_cluster_rows = math.ceil(self.psum_size_x / clusters_x * pes_x)
+        needed_cluster_rows = math.ceil(self.psum_size_x / (clusters_x * pes_x))
         if clusters_y >= needed_cluster_rows:
             total_x_slots = needed_cluster_rows * clusters_x * pes_x
             self.psum_add_up = (total_x_slots - (self.output_shape[1] % total_x_slots)) % total_x_slots
@@ -1007,7 +1007,7 @@ class LayerParameters:
             * params.PARALLEL_MACS
         )
         self.used_psum_per_PE = math.ceil(self.used_wght_per_PE / self.used_iact_per_PE)
-        self.fsm_psum_limit = self.filters + (8 if next_layers else 3)
+        self.fsm_psum_limit = self.filters + (12 if next_layers else 3)
         self.x_pos_inc = params.Clusters_Y * self.used_iact_per_PE * params.NUM_GLB_WGHT
 
         self.iact_read_limit_0 = self.needed_Iact_writes * math.ceil(self.used_iact_per_PE / 2)
@@ -1082,7 +1082,7 @@ class LayerParameters:
         self.iact_buffer_words_per_write = (
             self.diff_iact_layer * math.ceil(self.used_iact_per_PE / self.cont_iact_channels_glb) * params.NUM_GLB_WGHT
         )
-        self.iact_glb_writing_cycles = self.iact_size_c // 2 + 1
+        self.iact_glb_writing_cycles = self.iact_size_x
 
         self.trans_cycles_wght = (
             self.needed_wght_transmissions
@@ -1095,9 +1095,7 @@ class LayerParameters:
         self.lower_bound = (self.padding_y * self.buffer_cycles_for_x_iact * self.iact_x_line_repetitions) - 1
         self.upper_bound = (self.padding_y + self.iact_size_y) * self.buffer_cycles_for_x_iact * self.iact_x_line_repetitions
         self.overhang_discrepancy = (self.used_channels * params.NUM_GLB_WGHT) % (params.MAX_CHANNELS_IACT_GLB * 4)
-        self.psum_output_words = int(
-            (self.output_cycles * self.used_psum_per_PE) - (params.Clusters_X * self.needed_wght_cycles)
-        )
+        self.psum_output_words = self.output_cycles * self.used_psum_per_PE * params.Clusters_X
         self.iact_x_pos_inc = math.ceil(params.NUM_GLB_WGHT * self.used_iact_per_PE / 2) * params.Clusters_Y
 
         if logger.isEnabledFor(logging.DEBUG):

@@ -178,7 +178,6 @@ module psum_pipeline #(
   wire [7-1:0] quant_exp[QUANT_AMOUNT-1:0];
   wire [25-1:0] quant_mant[QUANT_AMOUNT-1:0];
   reg [TRANS_BITWIDTH_PSUM-1:0] pre_quantized_value[TRANS_WORDS-1:0];
-  wire [TRANS_BITWIDTH_PSUM*TRANS_WORDS-1:0] pre_quantized_value_flat;
   wire [8-1:0] quant_result[TRANS_WORDS-1:0];
   reg [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_temp_reg;
   // Convolution emits PSUM_OUTPUT_WORDS tightly packed accumulator values
@@ -667,7 +666,6 @@ module psum_pipeline #(
         PSUM_SEND_RESULTS: begin
           if (ready_dma_i == 1) begin
             psum_cycle_loop_cnt_1 <= psum_cycle_loop_cnt_1 + 1;
-            psum_cycle_loop_cnt_2 <= psum_cycle_loop_cnt_2 + 1;
             if (((fsm_psum_cycle >= 1 + fully_connected_layer) & CLUSTER_COLUMNS == 1) |
                  (fsm_psum_cycle >= 1 & CLUSTER_COLUMNS != 1)) begin
               psum_cycle_loop_cnt_0     <= psum_cycle_loop_cnt_0 + 1;

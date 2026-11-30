@@ -1,8 +1,8 @@
 # ==============================================================================
 # Simulation Configuration
 # ==============================================================================
-#SIM ?= icarus
-SIM ?= verilator
+SIM ?= icarus
+#SIM ?= verilator
 TOPLEVEL_LANG ?= verilog
 WAVES ?= 1
 
@@ -11,16 +11,16 @@ WAVES ?= 1
 # ==============================================================================
 ifeq ($(SIM),icarus)
     COMPILE_ARGS += -g2012 -DUSE_INTERNAL_PARAMS_PE -DUSE_INTERNAL_PARAMS_PE_cluster
+    SIM_TARGET = $(SIM_BUILD_DIR)/sim.vvp
+    SUB_WAVES = 0
 
     ifeq ($(WAVES),1)
-        unexport WAVES
-        unexport COCOTB_TRACE
-        unexport IVERILOG_DUMPER
-        unexport EXTRA_ARGS
-        unexport SIM_ARGS
+        PLUSARGS += -fst
+    else
+        COMPILE_ARGS += -DNO_TRACE
     endif
-
 else ifeq ($(SIM),verilator)
+    SUB_WAVES = $(WAVES)
     COMPILE_ARGS += -Wall -Wno-fatal
     EXTRA_ARGS += --trace-fst --trace-structs -O3 --x-assign fast --x-initial fast \
                   -DUSE_INTERNAL_PARAMS_PE -DUSE_INTERNAL_PARAMS_PE_cluster
@@ -36,6 +36,13 @@ else ifeq ($(SIM),verilator)
         unexport SIM_ARGS
     endif
 endif
+
+ifeq ($(SIM),icarus)
+    SIM_TARGET = $(SIM_BUILD_DIR)/sim.vvp
+else ifeq ($(SIM),verilator)
+    SIM_TARGET = $(SIM_BUILD_DIR)/Vtop
+endif
+COMPILE_ARGS += -I$(ROOT_DIR)
 
 # ==============================================================================
 # Sources & Paths
@@ -109,10 +116,10 @@ export LOGGER_LEVEL=10    # Enables Logger Debug Mode
 #export LAYER=Residual_Block
 #export LAYER=Conv_FC
 #export LAYER=FC
-#export LAYER=MNIST
-#export LAYER=VGG-19
+export LAYER=MNIST
+#export LAYER=VGG-16
 #export LAYER=Convolution_Stack
-export LAYER=Conv_Pool_Conv
+#export LAYER=Conv_Pool_Conv
 #export LAYER=Convolution_Single
 #export LAYER=Depthwise_Convolution
 #export LAYER=MLP
@@ -124,15 +131,17 @@ export LAYER=Conv_Pool_Conv
 export NUM_FILTERS=16
 export KERNEL_SIZE_X=3
 export KERNEL_SIZE_Y=3
-export INPUT_SIZE_X=16
-export INPUT_SIZE_Y=2
+export INPUT_SIZE_X=72
+export INPUT_SIZE_Y=4
 export STRIDE=1
 export INPUT_CHANNELS=4
-export OUTPUT_SIZE=64
+export OUTPUT_SIZE=16
 export USE_RANDOM_VALUES=1
 export USE_SPARSE_IACTS=0
 export USE_SPARSE_WEIGHTS=0
 export ONLY_FILES=0
+export ISOLATED_LAYER_TRIALS=1
+export TARGET_LAYER_IDX=
 
 # ==============================================================================
 # Hardware Architecture Parameters
@@ -154,8 +163,8 @@ export NUM_GLB_IACT=1
 export NUM_GLB_WGHT=3
 export NUM_GLB_PSUM=4
 
-export CLUSTER_COLUMNS=1
-export CLUSTER_ROWS=1
+export CLUSTER_COLUMNS=2
+export CLUSTER_ROWS=2
 
 export IACT_RAM_CELLS=4
 
@@ -186,25 +195,49 @@ export
 # ==============================================================================
 # Targets
 # ==============================================================================
-.PHONY: gen_rtl gen_files compile_only run gtkwave clean
+ROOT_DIR := $(abspath $(PWD))
+SIM_BUILD_DIR := $(ROOT_DIR)/sim_build
+export PYTHONPATH := $(ROOT_DIR):$(PYTHONPATH)
+
+.PHONY: gen_rtl gen_files compile_only run run_isolated sim gtkwave clean
 
 gen_rtl:
 	@python -m open_eye.generator . ../../hdl/include ../../hdl
 	@python -m open_eye.vh_file_creator
 
-# Phase 1 standalone: Generate all reference data & DMA streams without RTL simulation
 gen_files:
-	@ONLY_FILES=1 python -c "import OpenEye_FPGA_tb as tb; tb.run_precompute_only()"
+	@ONLY_FILES=1 python -m open_eye.execution_plan --out demo
 
-# Compile RTL once without running simulation (useful for parallel pytest workers)
 compile_only: gen_rtl
-	@SIM=$(SIM) make -f $(shell cocotb-config --makefiles)/Makefile.sim build
+	@make -f $(shell cocotb-config --makefiles)/Makefile.sim WAVES=$(SUB_WAVES) SIM_BUILD=$(SIM_BUILD_DIR) $(SIM_TARGET)
 
 run: gen_rtl
-	@make -f $(shell cocotb-config --makefiles)/Makefile.sim
+	@make -f $(shell cocotb-config --makefiles)/Makefile.sim WAVES=$(SUB_WAVES) SIM_BUILD=$(SIM_BUILD_DIR)
+
+run_isolated: compile_only gen_files
+	@rm -rf $(ROOT_DIR)/runs
+	@pids=""; \
+	for entry in $$(cat $(ROOT_DIR)/demo/hw_layer_entries.txt); do \
+		idx="$${entry%%:*}"; \
+		dir_name="$${entry#*:}"; \
+		echo "=== Launching parallel simulation for layer $$idx ($$dir_name) ==="; \
+		mkdir -p $(ROOT_DIR)/runs/$$dir_name; \
+		(cd $(ROOT_DIR)/runs/$$dir_name && \
+			make -f $(shell cocotb-config --makefiles)/Makefile.sim \
+				WAVES=$(SUB_WAVES) \
+				PLAN_PATH=$(ROOT_DIR)/demo/plan.pkl \
+				ISOLATED_LAYER_TRIALS=1 \
+				TARGET_LAYER_IDX=$$idx \
+				SIM_BUILD=$(SIM_BUILD_DIR) \
+				VERILOG_SOURCES="" > sim.log 2>&1) & \
+		pids="$$pids $$!"; \
+	done; \
+    
+sim:
+	@make -f $(shell cocotb-config --makefiles)/Makefile.sim SIM_BUILD=$(SIM_BUILD_DIR) sim
 
 gtkwave:
-	gtkwave $(PWD)/sim_build/OpenEye_FPGA.fst
+	gtkwave $(SIM_BUILD_DIR)/OpenEye_FPGA.fst
 
 clean:
-	rm -rf sim_build demo results.xml
+	rm -rf sim_build demo runs results.xml

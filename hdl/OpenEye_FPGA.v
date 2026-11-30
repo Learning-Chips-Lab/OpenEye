@@ -2374,11 +2374,11 @@ end
                 iact_to_psum_x_pos_counter <= 0;
               end
 
-              if (iact_to_psum_x_pos_counter_next > iact_size_x)begin
-                if (iact_to_psum_x_pos_counter >= iact_size_x) begin
+              if ((iact_to_psum_x_pos_counter_next > iact_size_x) | fully_connected_layer)begin
+                if ((iact_to_psum_x_pos_counter >= iact_size_x) & !fully_connected_layer) begin
                   iact_to_psum_start_shifting <= 1'b0;
                 end else begin
-                  case ((psum_to_iact_offset + iact_size_x) & 2'b11)
+                  case (fully_connected_layer ? (1 + psum_to_iact_offset): ((psum_to_iact_offset + iact_size_x) & 2'b11) )
                     2'b00: begin
                       psum_to_iact_offset         <= 1'b0;
                     end
