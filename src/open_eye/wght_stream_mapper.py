@@ -106,7 +106,6 @@ class WghtStreamMapper(object):
         for cl_x, cl_y, router in np.argwhere(comp_arr == 1).tolist():
             spad = self.write_wght_pe(cl_x, cl_y, router)
             storage[cl_x][cl_y][router] = self.set_sparse_stream(spad) if use_sparse else spad
-
         return storage
 
     def _finalize_stream(self, raw_stream):
@@ -136,13 +135,13 @@ class WghtStreamMapper(object):
         bitstreams.
 
         The method handles two transmission modes:
-- Serial: Iterates through all weight transmissions, creating a time-sequenced stream
-- Parallel: Creates a single snapshot of weight data for parallel loading
+        - Serial: Iterates through all weight transmissions, creating a time-sequenced stream
+        - Parallel: Creates a single snapshot of weight data for parallel loading
 
         Returns:
             list: Complete weight bitstream ready for hardware transmission. Format varies:
-- Serial mode: Flat list of packed integers sequenced by transmission time
-- Parallel mode: Nested structure [cluster_x][cluster_y][router][words]
+        - Serial mode: Flat list of packed integers sequenced by transmission time
+        - Parallel mode: Nested structure [cluster_x][cluster_y][router][words]
 
         Note:
             Only active PEs (indicated by computing_mx == 1) receive weight data.
@@ -171,18 +170,18 @@ class WghtStreamMapper(object):
         with an offset field indicating how many zeros preceded it.
 
         Sparse Format: [weight_value, skip_offset]
-- weight_value: The actual non-zero weight
-- skip_offset: Number of zeros skipped before this weight
+        - weight_value: The actual non-zero weight
+        - skip_offset: Number of zeros skipped before this weight
 
         Args:
             spad_data (list): Dense SPAD data as [addr_spad, data_spad]
-- addr_spad: Address pointers for data regions
-- data_spad: Weight values in dense format
+        - addr_spad: Address pointers for data regions
+        - data_spad: Weight values in dense format
 
         Returns:
             list: Sparse SPAD data as [new_addr_spad, new_data_spad]
-- new_addr_spad: Updated address pointers for sparse data
-- new_data_spad: Sparse-encoded weights with offset information
+        - new_addr_spad: Updated address pointers for sparse data
+        - new_data_spad: Sparse-encoded weights with offset information
 
         """
         parallel_macs = int(self.params.PARALLEL_MACS)
@@ -268,7 +267,6 @@ class WghtStreamMapper(object):
         kernel_row = int((cl_y % (layer_params.used_Y_cluster * params.PEs_Y)) * params.PEs_Y + router)
         if kernel_row >= (layer_params.kernel_size[1] * channels_per_trans_floor):
             return spad_storage
-
         overhead_counter = 0
         kernel_x = 0
 
@@ -377,8 +375,8 @@ class WghtStreamMapper(object):
 
         Returns:
             list: Formatted weight bitstream
-- Serial mode: Flat list sequenced by transmission time
-- Parallel mode: Nested structure [cluster_x][cluster_y][router][words]
+        - Serial mode: Flat list sequenced by transmission time
+        - Parallel mode: Nested structure [cluster_x][cluster_y][router][words]
 
         """
         params = self.params
@@ -402,7 +400,6 @@ class WghtStreamMapper(object):
             num_words = len(stream[0][0][0])
             num_glb_wght = params.NUM_GLB_WGHT
             flat_stream = []
-
             for word in range(num_words):
                 for cl_x in range(clusters_x):
                     stream_x = stream[cl_x]
@@ -609,9 +606,9 @@ class ConvWghtStreamMapper(WghtStreamMapper):
             (math.floor(layer_repetition / iact_trans) % layer_params.needed_wght_transmissions)
             * filters_per_calculation
         )
-        amount_of_used_clusters = math.ceil(
+        amount_of_used_clusters = params.Clusters_X * math.ceil(
             (layer_params.used_Y_cluster * math.ceil(layer_params.iact_x_add_up / layer_params.strideX))
-            / params.PEs_X
+            / (params.Clusters_X * params.PEs_X)
         )
         channel_offset_in_calculation = int((params.Clusters_X * cl_y + cl_x) // amount_of_used_clusters)
         start_current_repetition += channel_offset_in_calculation

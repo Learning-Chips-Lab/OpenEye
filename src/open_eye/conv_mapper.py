@@ -446,9 +446,9 @@ class ConvMapper(LayerMapper):
             return [] if params.SERIAL else [[[[] for _ in range(psum_routers)] for _ in range(clusters_y)] for _ in range(clusters_x)]
 
         used_y = layer_params.used_Y_cluster
-        active_x_limit = (layer_params.iact_size_x + layer_params.add_up) * layer_params.different_kernels_per_calculation
         y_packages_limit = layer_params.Y_Cluster_Packages
         pes_x = params.PEs_X
+        active_x_limit = pes_x * layer_params.reserved_clusters * layer_params.different_kernels_per_calculation
 
         if params.SERIAL:
             flat_values = []

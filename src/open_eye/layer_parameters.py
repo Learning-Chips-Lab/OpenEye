@@ -222,6 +222,10 @@ class LayerParameters:
         self.psum_pagu_loop_limit = [0, 0, 0, 0, 0, 0]
         self.psum_pagu_addr_inc = [0, 0, 0, 0, 0, 0]
 
+
+        self.needed_cluster_rows = 0
+        self.needed_clusters     = 0
+
         # === Layer Type Detection and Dispatch ===
         name = layer.name
         if "depthwise_conv2d" in name:
@@ -290,7 +294,6 @@ class LayerParameters:
 
         if math.ceil(self.output_shape[1] / params.PEs_X) >= math.ceil(usable_pes / params.PEs_X):
             self.iact_x_line_repetitions = math.ceil(self.output_shape[1] / usable_pes)
-            self.y_lines_per_calculation = 1
             self.different_kernels_per_calculation = 1
         else:
             self.iact_x_line_repetitions = 1
@@ -302,7 +305,6 @@ class LayerParameters:
                 kernels = 4 * (kernels // 4)
             self.different_kernels_per_calculation = min(kernels, math.ceil(self.filters / 4))
             # Currently disabled - process one Y line at a time
-            self.y_lines_per_calculation = 1
 
     def calculate_used_Y_cluster(self, params):
         """Calculate the number of Y-direction clusters needed for this layer."""
@@ -345,21 +347,21 @@ class LayerParameters:
             raise ValueError("Can't fit model, kernel size must be adjusted.")
 
         # === MASKING PHASE 1: Handle non-aligned output width ===
-        needed_cluster_rows = math.ceil(self.psum_size_x / (clusters_x * pes_x))
-        if clusters_y >= needed_cluster_rows:
-            total_x_slots = needed_cluster_rows * clusters_x * pes_x
+        self.needed_cluster_rows = math.ceil(self.psum_size_x / (clusters_x * pes_x))
+        self.needed_clusters     = math.ceil(self.psum_size_x / pes_x)
+        self.reserved_clusters = self.needed_clusters + (self.needed_clusters % clusters_x)
+        if clusters_y >= self.needed_cluster_rows:
+            total_x_slots = self.needed_clusters * pes_x
             self.psum_add_up = (total_x_slots - (self.output_shape[1] % total_x_slots)) % total_x_slots
         else:
-            total_x_slots = clusters_y * pes_x * clusters_x
+            total_x_slots = pes_x * self.needed_clusters
             self.psum_add_up = (total_x_slots - (self.psum_size_x % total_x_slots)) % total_x_slots
 
         self.add_up = self.psum_add_up * self.strideX
         self.iact_x_add_up = self.iact_size_x + self.add_up
 
         # === MASKING PHASE 2 & 3: Single-pass active PE construction ===
-        x_values_per_cycle = (
-            self.iact_x_add_up * self.y_lines_per_calculation * self.different_kernels_per_calculation
-        )
+        x_values_per_cycle = pes_x * self.reserved_clusters * self.different_kernels_per_calculation
         kernel_h_total = kernel_h * self.kernel_per_pe_cluster
         used_y_cl = self.used_Y_cluster
         row_stride_x = pes_x * clusters_x
@@ -672,7 +674,6 @@ class LayerParameters:
         # === WGHT PAGU ===
         self.pagu_wght_limit = (
             int((self.iact_x_add_up % params.NUM_GLB_PSUM) + self.iact_x_add_up)
-            * self.y_lines_per_calculation
             * self.different_kernels_per_calculation
             * self.used_Y_cluster
         )
@@ -682,23 +683,19 @@ class LayerParameters:
         self.psum_pagu_cs_limit[0] = max_channels - 1
         self.psum_pagu_cs_limit[1] = math.ceil(channel_group / max_channels) - 1
         self.psum_pagu_cs_limit[2] = 0
-        self.psum_pagu_cs_limit[3] = (
-            math.ceil(self.Y_Cluster_Packages * params.Clusters_X / self.different_kernels_per_calculation) - 1
-        )
+        self.psum_pagu_cs_limit[3] = self.needed_clusters - 1
         self.psum_pagu_cs_limit[4] = self.iact_x_line_repetitions * self.psum_size_y - 1
         self.psum_pagu_cs_limit[5] = math.floor(self.different_kernels_per_calculation / max_channels) - 1
 
         if self.different_kernels_per_calculation == 1:
             self.psum_pagu_cs_inc[0] = 0
         else:
-            self.psum_pagu_cs_inc[0] = math.ceil(self.used_X_cluster / self.different_kernels_per_calculation)
+            self.psum_pagu_cs_inc[0] = self.reserved_clusters
         self.psum_pagu_cs_inc[1] = 0
         self.psum_pagu_cs_inc[2] = 0
         self.psum_pagu_cs_inc[3] = 1
         self.psum_pagu_cs_inc[4] = 0
-        self.psum_pagu_cs_inc[5] = max_channels * (
-            self.used_Y_cluster * math.floor(self.used_X_cluster / self.different_kernels_per_calculation)
-        )
+        self.psum_pagu_cs_inc[5] = max_channels * params.Clusters_X * math.ceil(self.needed_clusters/params.Clusters_X)
 
         self.compact_and_pad_in_place(self.psum_pagu_cs_limit, self.psum_pagu_cs_inc)
 
@@ -708,7 +705,7 @@ class LayerParameters:
         self.psum_pagu_loop_limit[1] = math.ceil(channel_group / max_channels) - 1
         self.psum_pagu_addr_inc[1] = 1
 
-        self.psum_pagu_loop_limit[2] = math.ceil(self.used_X_cluster / self.different_kernels_per_calculation) - 1
+        self.psum_pagu_loop_limit[2] = self.needed_clusters - 1
         self.psum_pagu_addr_inc[2] = 0
 
         self.psum_pagu_loop_limit[3] = self.iact_x_line_repetitions * self.psum_size_y - 1
@@ -845,15 +842,7 @@ class LayerParameters:
             * math.ceil(self.channel_div_trans * (self.kernel_size[1] + self.iact_size_y - self.strideY))
             * 2
         )
-        self.start_param_array = (
-            1
-            << math.ceil(
-                self.different_kernels_per_calculation
-                * self.y_lines_per_calculation
-                * self.used_Y_cluster
-                * math.ceil(self.iact_x_add_up / params.NUM_GLB_PSUM)
-            )
-        ) - 1
+        self.start_param_array = (1 << (params.Clusters_X * params.Clusters_Y * params.NUM_GLB_IACT)) - 1
 
         if self.used_channels == 1:
             self.limit_increase = math.floor((self.iact_size_x * 2) / (2 * 4))
@@ -966,7 +955,6 @@ class LayerParameters:
         self.fully_connected = 1
         if getattr(params, "DATAFLOW", "row_stationary") == "output_stationary":
             self.gemm_mode = 1
-        self.y_lines_per_calculation = 1
         self.kernel_size = [0]
         self.used_iact_addr_per_PE = 15
         self.channels = 1

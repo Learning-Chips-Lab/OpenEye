@@ -1206,17 +1206,7 @@ end
             fsm_sending_cycle <= fsm_sending_cycle;
           end
           if (fsm_sending_cycle > 1) begin
-            flat_help_var_send = 0;
-            for (a = 0; a < CLUSTER_ROWS; a=a+1) begin
-              if ((a * (NUM_GLB_PSUM * CLUSTER_COLUMNS)) <= pagu_wght_limit - 1) begin
-                temp_var = {{EXTENDEDBITS{1'b0}}, {NUM_GLB_WGHT{1'b1}}};
-                flat_help_var_send = flat_help_var_send + (temp_var << (a * NUM_GLB_WGHT));
-                temp_var = 0;
-              end
-            end
-            flat_help_var_send = flat_help_var_send + (flat_help_var_send << (CLUSTER_ROWS * NUM_GLB_WGHT));
-            wght_enable_i_reg <= flat_help_var_send[CLUSTERS*NUM_GLB_WGHT-1:0];
-            flat_help_var_send = 0;
+            wght_enable_i_reg <= ~0;
             if (fully_connected_layer) begin
               wght_enable_i_reg <= {{CLUSTERS{{NUM_GLB_WGHT{1'b1}}}}};
             end
