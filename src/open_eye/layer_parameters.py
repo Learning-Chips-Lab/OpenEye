@@ -350,15 +350,19 @@ class LayerParameters:
         self.needed_cluster_rows = math.ceil(self.psum_size_x / (clusters_x * pes_x))
         self.needed_clusters     = math.ceil(self.psum_size_x / pes_x)
         self.reserved_clusters = self.needed_clusters + (self.needed_clusters % clusters_x)
-        if clusters_y >= self.needed_cluster_rows:
+        if clusters_y >= self.needed_cluster_rows :
             total_x_slots = self.needed_clusters * pes_x
             self.psum_add_up = (total_x_slots - (self.output_shape[1] % total_x_slots)) % total_x_slots
+            self.add_up = self.psum_add_up * self.strideX
+            self.iact_x_add_up = self.iact_size_x + self.add_up
         else:
-            total_x_slots = pes_x * self.needed_clusters
+            needed_cycles = math.ceil(self.needed_cluster_rows/clusters_y)
+            total_x_slots = pes_x * self.needed_clusters * needed_cycles
             self.psum_add_up = (total_x_slots - (self.psum_size_x % total_x_slots)) % total_x_slots
+            self.needed_clusters = clusters_x * clusters_y
+            self.add_up = self.psum_add_up * self.strideX
+            self.iact_x_add_up = pes_x * self.needed_clusters * needed_cycles * self.strideX
 
-        self.add_up = self.psum_add_up * self.strideX
-        self.iact_x_add_up = self.iact_size_x + self.add_up
 
         # === MASKING PHASE 2 & 3: Single-pass active PE construction ===
         x_values_per_cycle = pes_x * self.reserved_clusters * self.different_kernels_per_calculation
