@@ -1,0 +1,34 @@
+name: Trigger GitLab CI
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  trigger-gitlab:
+    if: github.repository == 'Learning-Chips-Lab/OpenEye' && !github.event.deleted
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Start GitLab pipeline
+        shell: bash
+        env:
+          GITLAB_TRIGGER_TOKEN: ${{ secrets.GITLABWEBHOOK }}
+          GITLAB_TRIGGER_URL: ${{ secrets.GITLAB_TRIGGER_URL }}
+          GITLAB_TRIGGER_REF: ${{ secrets.GITLAB_TRIGGER_REF }}
+        run: |
+          set -euo pipefail
+
+          status=$(
+            printf '%s' "$GITLAB_TRIGGER_TOKEN" |
+              curl --silent --output /dev/null --write-out '%{http_code}' \
+                --proto '=https' \
+                --data-urlencode 'token@-' \
+                --data-urlencode "ref=$GITLAB_TRIGGER_REF" \
+                "$GITLAB_TRIGGER_URL"
+          )
+
+          echo "GitLab returned HTTP $status"
+          test "$status" = "201"
