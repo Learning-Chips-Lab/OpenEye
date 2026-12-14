@@ -212,6 +212,7 @@ class PoolingMapper(LayerMapper):
                 "psum_pagu_addr_inc_3": addr_inc[3],
                 "psum_pagu_addr_inc_4": addr_inc[4],
                 "gemm_mode": 0,
+                "concat_limit": layer_params.concat_limit,
             })
 
             # Slice PE bitmap directly into DMA-width words without binary string conversion

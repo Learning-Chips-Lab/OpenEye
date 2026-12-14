@@ -76,10 +76,10 @@ module psum_pipeline #(
     input wire [25*QUANT_AMOUNT-1:0] quant_mant_flat,
     input wire [24-1:0] fsm_psum_limit,
     input wire [24-1:0] output_words,
-    input wire [  3:0] psum_cluster_limit_0,
-    input wire [  3:0] psum_cluster_limit_1,
-    input wire [  3:0] psum_cluster_limit_2,
-    input wire [  3:0] psum_cluster_limit_3,
+    input wire [LOOP_LIMIT_SIZE-1:0] psum_cluster_limit_0,
+    input wire [LOOP_LIMIT_SIZE-1:0] psum_cluster_limit_1,
+    input wire [LOOP_LIMIT_SIZE-1:0] psum_cluster_limit_2,
+    input wire [LOOP_LIMIT_SIZE-1:0] psum_cluster_limit_3,
     input wire [  3:0] psum_cluster_inc_0,
     input wire [  3:0] psum_cluster_inc_1,
     input wire [  3:0] psum_cluster_inc_2,
@@ -133,16 +133,16 @@ module psum_pipeline #(
   localparam WRITEBACK_WORDS = TRANS_WORDS < NUM_GLB_PSUM ? TRANS_WORDS : NUM_GLB_PSUM;
 
   reg [7:0] storage_cycles;
-  reg [4:0] psum_select_cnt_0;
-  reg [4:0] psum_select_cnt_1;
-  reg [4:0] psum_select_cnt_2;
-  reg [4:0] psum_select_cnt_3;
-  reg [24-1:0] psum_cycle_loop_cnt_0;
+  reg [LOOP_LIMIT_SIZE-1:0] psum_select_cnt_0;
+  reg [LOOP_LIMIT_SIZE-1:0] psum_select_cnt_1;
+  reg [LOOP_LIMIT_SIZE-1:0] psum_select_cnt_2;
+  reg [LOOP_LIMIT_SIZE-1:0] psum_select_cnt_3;
+  reg [             24-1:0] psum_cycle_loop_cnt_0;
   reg [LOOP_LIMIT_SIZE-1:0] psum_cycle_loop_cnt_1;
   reg [LOOP_LIMIT_SIZE-1:0] psum_cycle_loop_cnt_2;
   reg [LOOP_LIMIT_SIZE-1:0] psum_cycle_loop_cnt_3;
   reg [LOOP_LIMIT_SIZE-1:0] psum_cycle_loop_cnt_4;
-  reg [3:0] sending_cluster_rows;
+  reg [3:0]  sending_cluster_rows;
   reg [3:0]  psum_cluster_select_0;
   reg [3:0]  psum_cluster_select_1;
   reg [3:0]  psum_cluster_select_2;
@@ -156,8 +156,6 @@ module psum_pipeline #(
   reg [CYCLE_WIDTH-1:0] finished_cycles_psum;
   reg [BUFFER_WIDTH-1:0] psum_buffer_addr_storage;
   reg [BUFFER_WIDTH-1:0] psum_buffer_addr_array [CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0][((NUM_GLB_PSUM+1)/2)-1:0];
-  reg [CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0][((NUM_GLB_PSUM+1)/2)-1:0] psum_buffer_en_w_int;
-  reg [CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0][((NUM_GLB_PSUM+1)/2)-1:0] psum_buffer_en_r_int;
   reg [1:0] fsm_x_cl_psum;
   reg [7:0] fsm_y_cl_psum;
   reg [PSUM_CLSUTER_SELECT_WIDTH-1:0] psum_cluster_select;
@@ -429,13 +427,13 @@ module psum_pipeline #(
         end
 
         WAIT_TO_SEND_READY_SIGNAL: begin
-          results_ready = 0;
+          results_ready     = 0;
+          psum_transmitted <= 1;
           if ((wght_enable_i_reg == 0) & (iact_enable_i_oep_w == 0)) begin
             fsm_psum_cycle <= fsm_psum_cycle + 1;
           end
-          psum_transmitted <= 1;
           psum_buffer_en_r <= {(((NUM_GLB_PSUM*CLUSTERS)+1)/2){1'd1}};
-          if (fsm_psum_cycle == 16) begin
+          if (fsm_psum_cycle == 4) begin
             fsm_psum_cycle         <= 0;
             psum_ready_i_reg       <= {(NUM_GLB_PSUM*CLUSTER_ROWS*CLUSTER_COLUMNS){1'd1}};
             fsm_psum_last_state    <= WAIT_TO_SEND_READY_SIGNAL;

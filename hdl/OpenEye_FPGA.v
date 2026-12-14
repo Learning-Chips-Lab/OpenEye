@@ -434,10 +434,10 @@ reg [1023:0] fst_path;
   wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] iact_write_inc_2;
   wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] iact_write_inc_3;
   wire [ 9:0] pagu_wght_limit;
-  wire [4-1:0]psum_pagu_cs_limit_0;
-  wire [4-1:0]psum_pagu_cs_limit_1;
-  wire [4-1:0]psum_pagu_cs_limit_2;
-  wire [4-1:0]psum_pagu_cs_limit_3;
+  wire [LIMIT_SIZE_PSUM-1:0]psum_pagu_cs_limit_0;
+  wire [LIMIT_SIZE_PSUM-1:0]psum_pagu_cs_limit_1;
+  wire [LIMIT_SIZE_PSUM-1:0]psum_pagu_cs_limit_2;
+  wire [LIMIT_SIZE_PSUM-1:0]psum_pagu_cs_limit_3;
   wire [4-1:0]psum_pagu_cs_inc_0;
   wire [4-1:0]psum_pagu_cs_inc_1;
   wire [4-1:0]psum_pagu_cs_inc_2;
@@ -499,11 +499,11 @@ reg [1023:0] fst_path;
   // by OpenEye_Parallel (in PSUM_GET_RESULTS), and supplies them for DMA
   // output (PSUM_SEND_RESULTS) or quantization (SEND_PSUM_TO_IACT).
   // -----------------------------------------------------------------------
-  reg  [CLUSTERS*(NUM_GLB_PSUM+1)/2-1:0] psum_buffer_en_r;           // Per-buffer read-enable vector (one bit per RAM instance).
-  reg  [CLUSTERS*(NUM_GLB_PSUM+1)/2-1:0] psum_buffer_en_w;           // Per-buffer write-enable vector.
+  wire  [CLUSTERS*(NUM_GLB_PSUM+1)/2-1:0] psum_buffer_en_r;           // Per-buffer read-enable vector (one bit per RAM instance).
+  wire  [CLUSTERS*(NUM_GLB_PSUM+1)/2-1:0] psum_buffer_en_w;           // Per-buffer write-enable vector.
   wire [(BUFFER_WIDTH_PSUM*CLUSTERS*((NUM_GLB_PSUM+1)/2))-1:0] psum_buffer_addr; // Flattened address bus; driven from psum_buffer_addr_array.
   reg  [BUFFER_WIDTH_PSUM-1:0] psum_buffer_addr_storage;              // Base address for the start of the current output page; advances by filters after each complete psum pass.
-  reg  [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_w;  // Write-data bus to all psum buffers; MUXed between bias-load and PE-output paths.
+  wire  [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_w;  // Write-data bus to all psum buffers; MUXed between bias-load and PE-output paths.
   wire [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_r;  // Read-data bus from all psum buffers; fed into OpenEye_Parallel or into the quantizer.
 
   wire [BUFFER_WIDTH_WGHT-1:0] wghts_per_pe;   // Total weight words loaded; used as the upper-bound of the weight-send loop.
@@ -543,7 +543,8 @@ reg [1023:0] fst_path;
   // These per-cell register arrays drive the 32 RAM_SP instances in BUFFER_A.
   // The gen_RAM_wires generate block connects these regs to the RAM ports.
   // -----------------------------------------------------------------------
-  reg [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer;                                       // Selects the active half of the double-buffer (address MSB); toggled between layers via choose_iact_buffer_input/output.
+  reg  [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer;                                       // Selects the active half of the double-buffer (address MSB); toggled between layers via choose_iact_buffer_input/output.
+  reg  [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_storage;                                       // Selects the active half of the double-buffer (address MSB); toggled between layers via choose_iact_buffer_input/output.
   wire [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_input;                                // Value choose_iact_buffer should take when the host is loading new activations (from dma_storage).
   wire [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_output;                               // Value choose_iact_buffer should take when psums are being written back as activations (from dma_storage).
   wire fully_connected_layer;                                   // When 1: layer is a fully-connected (FC) layer; modifies iact packing and weight/psum addressing (from dma_storage).
@@ -775,7 +776,7 @@ reg [1023:0] fst_path;
             if (iact_channels_counter == iact_channel_max_cycles -1) begin
               //if (iact_router_counter == needed_y_cls_reg - 1) begin
               iact_cycle_count <= iact_cycle_count + 1;
-              if (iact_cycle_count == {{8 {1'd0}},needed_wght_cycles} - 1) begin
+              if (!fully_connected_layer && (iact_cycle_count == {{8 {1'd0}},needed_wght_cycles} - 1)) begin
                 iact_cycle_count <= 0;
               end
               //end
@@ -1240,7 +1241,7 @@ end
                 //if (iact_channel_max_cycles != 1) begin
                 //  wght_buffer_rd_addr <= wght_buffer_rd_addr_storage;
                 //end
-                if (iact_cycle_count == {{8 {1'd0}},needed_wght_cycles} - 1) begin
+                if (!fully_connected_layer && (iact_cycle_count == {{8 {1'd0}},needed_wght_cycles} - 1)) begin
                   wght_buffer_rd_addr <= wght_buffer_rd_addr;
                   wght_buffer_rd_addr_storage <= wght_buffer_rd_addr;
                   //if (iact_router_counter == needed_y_cls_reg - 1) begin #Fix later, will be used at a later stage of kernel_size > PE_Y
@@ -1311,7 +1312,6 @@ end
   reg [15:0] select_ram_counter2;  // Counts which of the 32 RAM_SP cells is currently being addressed
                                   // during GET_IACT, CONVERT_IACT, RECEIVE_PSUMS_TO_IACT, and MAXPOOLING.
   reg [ 7:0] select_ram_offset;   // Additional offset into the active RAM cell address (within one cell).
-  reg [$clog2(IACT_RAM_CELLS)-1:0] select_iact_glb_addr_inc;     // Modulo counter tracking position within a 64-bit RAM word
                                   // (used when packing multiple iact bytes into one word).
 
   // --- Max-pooling pipeline registers (MAXPOOLING_READ state) ---
@@ -1429,8 +1429,8 @@ end
   reg [$clog2(CLUSTER_ROWS+1)-1:0]    fsm_y_cl_psum_q3; // 3-cycle delayed fsm_y_cl_psum.
 
   // ---Concat Wires and regs ---
-  wire [11:0]concat_limit;
-  reg  [11:0]concat_cnt;
+  wire [16-1:0]concat_limit;
+  reg  [16-1:0]concat_cnt;
 
   // --- Quantization output staging (SEND_PSUM_TO_IACT) ---
   // After quantization, the 8 output bytes (one per filter in the current group)
@@ -1626,10 +1626,10 @@ end
       buffer_addr_temp_reg         <= 0;
       iact_buffer_data_w           <= 0;
       choose_iact_buffer           <= 0;
+      choose_iact_buffer_storage   <= 0;
       converters_ready              = 0;
       iact_converter_enc_enable    <= 0;
       iact_converter_params_enable <= 0;
-      select_iact_glb_addr_inc     <= 0;
       iact_to_psum_shift_reg       <= 0;
       iact_to_psum_shift_reg_q     <= 0;
       iact_to_psum_mux_reg         <= 0;
@@ -1717,10 +1717,10 @@ end
           for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
             iact_buffer_en_r[a]      <= 0;
             iact_buffer_en_w[a]      <= 0;
-            iact_buffer_addr_reg[a]      <= 0;
+            iact_buffer_addr_reg[a]  <= 0;
           end
-          buffer_addr_temp_reg    <= 0;
-          iact_buffer_data_w <= 0;
+          buffer_addr_temp_reg <= 0;
+          iact_buffer_data_w   <= 0;
           if (AVERAGE_POOLING == 1) begin
             for (a = 0; a < 4; a = a + 1) begin
               pooling_stage_1[a] <= 0;
@@ -2014,7 +2014,8 @@ end
         //   transitions to GET_OFFSET.
         // -------------------------------------------------------------------
         GET_QUANTIZE: begin
-          choose_iact_buffer <= choose_iact_buffer_input;
+          choose_iact_buffer         <= choose_iact_buffer_input;
+          choose_iact_buffer_storage <= choose_iact_buffer_input;
           overhang_counter   <= overhang_discrepancy;
           ready_dma_o        <= 1;
           wght_buffer_en_w   <= 0;
@@ -2104,7 +2105,6 @@ end
               iact_input_window           <= iact_buffer_data_r[0+:2*8*4];
               iact_channel_sending_cycle <= 0;
               iact_converter_enc_enable   <= 1;
-              select_iact_glb_addr_inc    <= 0;
               current_x                   <= -padding_x;
               current_y                   <= -padding_y;
               current_pos_in_iact_glb     <= 1;
@@ -2113,6 +2113,7 @@ end
               fsm_current_state           <= CONVERT_IACT;
               select_ram_counter          <= 0;
               concat_cnt                  <= 1;
+              iact_buffer_addr_reg[0]     <= iact_buffer_addr_reg[0] + 1;
             end
           end
         end
@@ -2180,9 +2181,8 @@ end
                     current_pos_in_iact_glb  <= 0;
                   end
                   iact_input_window        <= iact_buffer_data_r[current_pos_in_iact_glb*2*8*4+:2*8*4];
-                  select_iact_glb_addr_inc <= current_pos_in_iact_glb;
                   for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-                    if (select_iact_glb_addr_inc == a) begin
+                    if (current_pos_in_iact_glb == a) begin
                       iact_buffer_addr_reg[a] <= iact_buffer_addr_reg[a] + 1;
                     end
                   end
@@ -2190,7 +2190,6 @@ end
                     if (concat_limit != 0) begin
                       concat_cnt <= concat_cnt + 1;
                       if (concat_cnt == concat_limit) begin
-                        select_iact_glb_addr_inc <= 0;
                         current_pos_in_iact_glb  <= 0;
                         for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
                           for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
@@ -2234,7 +2233,7 @@ end
         //   * Routing decision based on send_data_out from dma_storage:
         //       send_data_out = 1  -> WAIT_FOR_RESULTS (results go to host).
         //       send_data_out = 0  -> RECEIVE_PSUMS_TO_IACT (results loop back).
-        //         Also initialises select_iact_glb_addr_inc, select_ram_counter,
+        //         Also initialises select_ram_counter,
         //         buffer address window parameters, and
         //         clears all buffer data write registers.
         // -------------------------------------------------------------------
@@ -2490,7 +2489,7 @@ end
           set_pointer_start <= 0;
 
           //Ending Condition
-          if ((iact_converter_cycles == (iact_size_x) & (AVERAGE_POOLING == 0)) |
+          if ((iact_converter_cycles == iact_size_x & (AVERAGE_POOLING == 0)) |
               ((iact_converter_cycles == (8 - 1) & (AVERAGE_POOLING == 1)))) begin
             fsm_cycle               <= 0;
             iact_converter_cycles   <= 0;
@@ -2507,6 +2506,7 @@ end
             for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
               iact_buffer_addr_reg[a] <= buffer_addr_temp_reg;
             end
+            choose_iact_buffer <= choose_iact_buffer_output;
             for (a = 0; a < 4; a = a + 1) begin
                 pooling_buffer_new[a] <= -128;
             end
@@ -2540,6 +2540,19 @@ end
               iact_buffer_data_pool_temp <= iact_buffer_data_r;
               for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
                 iact_buffer_addr_reg[a] <= iact_buffer_addr_reg[a] + 1;
+              end
+              if (CONCANTENATE_EN == 1) begin
+                if (concat_limit != 0) begin 
+                  concat_cnt <= concat_cnt + 1;
+                  if (concat_cnt == concat_limit) begin
+                    concat_cnt         <= 0;
+                    choose_iact_buffer         <= choose_iact_buffer + 1;
+                    choose_iact_buffer_storage <= choose_iact_buffer_storage + 1;
+                    for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
+                      iact_buffer_addr_reg[a] <= 0;
+                    end
+                  end
+                end
               end
             end
             for (word = 0; word < 2; word = word + 1) begin
@@ -2660,6 +2673,7 @@ end
             for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
               iact_buffer_addr_reg[a] <= buffer_addr_temp_reg;
             end
+            choose_iact_buffer <= choose_iact_buffer_storage;
           end
           if (fsm_cycle == 2) begin
             fsm_cycle         <= 5;

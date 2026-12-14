@@ -398,7 +398,7 @@ module data_pipeline_iact #(
         end
 
         // Wrap cycle_counter at SECOND_SPAD_DATA_CYCLE so it stays in range.
-        if (cycle_counter == $bits(cycle_counter)'(SECOND_SPAD_DATA_CYCLE - 1) || (first_spad_max_i == 1)) begin
+        if (cycle_counter == (SECOND_SPAD_DATA_CYCLE - 1) || (first_spad_max_i == 1)) begin
           cycle_counter <= 0;
         end
 

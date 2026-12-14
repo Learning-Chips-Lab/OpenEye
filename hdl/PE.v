@@ -672,7 +672,7 @@ module PE #(
   wire [                         3 : 0] channel_reg_C0;            // Number of channels configured, in Eyeriss-Paper referenced as C0
   wire                                  psum_data_SPad_en_w_i [PARALLEL_MACS-1: 0];// Internal write enable
   wire                                  raw_wght_w;           // 1 = raw (uncompressed) weight stream: keep all-zero weight words
-  reg  [                           3:0] iact_x_line_repetitions;
+  wire  [                           3:0] iact_x_line_repetitions;
 
   // Configuration streaming FSM
   // Approach 3: systolic pass-through (reg when SYSTOLIC_GEMM_EN=1, wire otherwise)
@@ -1127,19 +1127,21 @@ module PE #(
               psum_select             <= 1;
             end
             // Check if ready to start computation (data loaded, compute trigger, valid data)
-            if (data_set & compute_pe & ((second_spad_words_iact != 0) & (second_spad_words_wght != 0))) begin
-              // Initiate computation sequence
-              current_state_computing <= LOADING_1;
-              mux_iact_ready          <= 0;
-              wght_ready_o            <= 0;
-              psum_select             <= 0;
-              iact_addr_SPad_en_r     <= 1;
-              iact_data_SPad_addr     <= 0;
-              iact_data_SPad_en_r     <= 1;
-              for (mac_i = 0; mac_i < PARALLEL_MACS; mac_i=mac_i+1) begin
-                psum_data_SPad_en_r[mac_i]   <= 0;
-                use_psum[mac_i]              <= 0;
-                used_psum_memory[mac_i]      <= 0;
+            if (compute_pe) begin
+              mux_iact_ready <= 0;
+              wght_ready_o   <= 0;
+              psum_select    <= 0;
+              if (data_set & ((second_spad_words_iact != 0) & (second_spad_words_wght != 0))) begin
+                // Initiate computation sequence
+                current_state_computing <= LOADING_1;
+                iact_addr_SPad_en_r     <= 1;
+                iact_data_SPad_addr     <= 0;
+                iact_data_SPad_en_r     <= 1;
+                for (mac_i = 0; mac_i < PARALLEL_MACS; mac_i=mac_i+1) begin
+                  psum_data_SPad_en_r[mac_i]   <= 0;
+                  use_psum[mac_i]              <= 0;
+                  used_psum_memory[mac_i]      <= 0;
+                end
               end
             end
           end
@@ -1321,7 +1323,7 @@ module PE #(
             // Rationale: Set defaults for all SPad enables and control flags
             iact_addr_SPad_en_r   <= 0;            // Disable iact address reads
             iact_data_SPad_en_r   <= !mux_iact_ready; // Enable iact data when ready
-            wght_addr_SPad_en_r   <= $bits(wght_addr_SPad_en_r)'(SPARSITY_EN);  // Enable weight address reads only in sparse mode
+            wght_addr_SPad_en_r   <= SPARSITY_EN;  // Enable weight address reads only in sparse mode
             for (mac_i = 0; mac_i < PARALLEL_MACS; mac_i=mac_i+1) begin
               psum_data_SPad_en_r[mac_i] <= computing;    // Read psum when computing
               psum_data_SPad_en_w[mac_i] <= 0;            // Disable psum writes (default)

@@ -478,15 +478,35 @@ class LayerParameters:
                 self.quantize[f][0] = q_factors[f][0]
                 self.quantize[f][1] = q_factors[f][1]
         else:
+            is_depthwise = "depthwise" in self.layer_name
+            if is_depthwise:
+                num_macs = self.kernel_size[0] * self.kernel_size[1]
+            else:
+                num_macs = self.kernel_size[0] * self.kernel_size[1] * self.channels
+
+            default_shift = self._compute_dynamic_shift(num_macs)
             for f in range(num_q):
                 self.quantize[f][0] = 1
-                self.quantize[f][1] = 7
+                self.quantize[f][1] = default_shift
 
     def choose_iact_location(self):
         """Configure activation storage and data flow flags based on layer position."""
         self.send_values_out = 1 if len(self.rel_layers["Next_Layer"][self.layer_name]) == 0 else 0
         if self.rel_layers["Previous_Layer"][self.layer_name] != ["input_layer"]:
             self.skipIact = 1
+
+    def _compute_dynamic_shift(self, num_accumulations: int, base_shift: int = 7, safety_exp: float = 0.25) -> int:
+        """Compute a safe right-shift factor based on the number of MAC accumulations.
+
+        Args:
+            num_accumulations: Number of products summed for a single output activation.
+            base_shift: Baseline right-shift for a single multiplication (default: 7 -> /128).
+            safety_exp: Scaling exponent in [0.5, 1.0]. 0.5 scales with sqrt(N) (variance-preserving),
+                        1.0 scales linearly with N (strict worst-case overflow protection).
+        """
+        n = max(1, int(num_accumulations))
+        dynamic_shift = base_shift + math.ceil(safety_exp * math.log2(n))
+        return max(0, dynamic_shift)
 
     def calculate_used_channels(self, params):
         """Calculate how many input channels are processed per iteration."""
@@ -500,7 +520,7 @@ class LayerParameters:
             assert raw_channels > 0, "Kernel width exceeds channel capacity"
             self.used_channels = 1 << (raw_channels.bit_length() - 1)
 
-        self.used_channels = min(self.channels, self.used_channels)
+        self.used_channels = min(self.channels, self.used_channels, 8)
         self.channel_div_trans = math.ceil(self.used_channels / params.MAX_CHANNELS_IACT_GLB)
         self.cont_iact_channels_glb = min(self.used_channels, params.MAX_CHANNELS_IACT_GLB)
 
@@ -564,7 +584,7 @@ class LayerParameters:
                 self.wght_transmissions_pe = math.ceil(self.channels / self.channel_div_trans)
             self.used_wght_per_PE = self.used_psum_per_PE * self.used_iact_per_PE
         else:
-            capacity = 160 if self.kernel_size[0] == 5 else params.Wghts_per_PE
+            capacity = 160 if self.kernel_size[0] == 5 else 128 if self.kernel_size[0] == 1 else params.Wghts_per_PE
             wght_factor = math.ceil((self.filters * self.used_iact_per_PE) / capacity)
             self.used_wght_per_PE = math.ceil(self.filters / wght_factor) * self.used_iact_per_PE
             self.used_psum_per_PE = int(self.filters / wght_factor)
@@ -818,7 +838,7 @@ class LayerParameters:
         y_size = self.iact_size_y + 2 * self.padding_y - self.strideY + 1
         self.iact_glb_writing_cycles = self.diff_iact_layer * y_size * x_size * self.channel_div_trans + 1
         if not is_depthwise and self.prev_layers and "concat" in self.prev_layers[0]:
-            self.concat_limit = 3
+            self.concat_limit = math.ceil((self.iact_size_x * self.iact_size_y * math.ceil(self.channels/2))/8) - 1
 
         # === Phase 7: Calculate timing parameters ===
         self.psum_delay = int(max((math.ceil(self.used_psum_per_PE) - 2) - (self.used_Y_cluster * params.PEs_Y * 2), 0))
@@ -952,9 +972,16 @@ class LayerParameters:
         self.filters = out_shape[3] if len(out_shape) > 3 else out_shape[1]
 
         num_q = min(self.filters, len(self.quantize))
-        for f in range(num_q):
-            self.quantize[f][0] = 1
-            self.quantize[f][1] = 9
+        if hasattr(layer, "quantization_factor"):
+            q_factors = layer.quantization_factor
+            for f in range(num_q):
+                self.quantize[f][0] = q_factors[f][0]
+                self.quantize[f][1] = q_factors[f][1]
+        else:
+            default_shift = self._compute_dynamic_shift(self.iact_size_x)
+            for f in range(num_q):
+                self.quantize[f][0] = 1
+                self.quantize[f][1] = default_shift
 
         self.fully_connected = 1
         if getattr(params, "DATAFLOW", "row_stationary") == "output_stationary":
@@ -1013,14 +1040,21 @@ class LayerParameters:
         self.iact_write_limit_1 = 255
         self.iact_write_inc_1 = 256
 
-        self.psum_pagu_loop_limit[0] = 255
-        self.psum_pagu_loop_limit[1] = 0
-        self.psum_pagu_loop_limit[2] = 0
+        self.psum_pagu_cs_limit[0] = self.used_psum_per_PE - 1
+        self.psum_pagu_cs_limit[1] = params.Clusters_X - 1
+        self.psum_pagu_cs_limit[2] = 1024 - 1
+
+        self.psum_pagu_cs_inc[0] = 0
+        self.psum_pagu_cs_inc[1] = 1
+
+        self.psum_pagu_loop_limit[0] = self.used_psum_per_PE - 1
+        self.psum_pagu_loop_limit[1] = params.Clusters_X - 1
+        self.psum_pagu_loop_limit[2] = 1024 - 1
         self.psum_pagu_loop_limit[3] = 0
         self.psum_pagu_loop_limit[4] = 0
         self.psum_pagu_addr_inc[0] = 1
         self.psum_pagu_addr_inc[1] = 0
-        self.psum_pagu_addr_inc[2] = 0
+        self.psum_pagu_addr_inc[2] = self.used_psum_per_PE
         self.psum_pagu_addr_inc[3] = 0
         self.psum_pagu_addr_inc[4] = 0
 
@@ -1146,6 +1180,11 @@ class LayerParameters:
             )
         else:
             self.iact_converter_buffer_addr_max_cycles = math.ceil(self.diff_iact_layer / 2)
+
+        
+        logger.info("Prev_layer: %s", self.prev_layers[0])
+        if "concat" in self.prev_layers[0]:
+            self.concat_limit = math.ceil((self.iact_size_x * self.iact_size_y * math.ceil(self.channels/2))/4/8) - 1
 
     def print_layer_parameters(self, debug_file=None):
         """Print summary of computed layer parameters for debugging/analysis."""

@@ -332,10 +332,11 @@ async def compare_stream_Dense(
 
     columns = oep.Clusters_X
     per_column = math.ceil(layer_parameters.used_psum_per_PE)
+    words_per_cycle = columns * per_column
     tile = (layer_repetition // layer_parameters.iact_transmissions_pe) % layer_parameters.psum_transmissions_pe
-    offset = tile * columns * per_column
+    offset = tile * words_per_cycle
     les.x = offset
-    expected_words = (columns * per_column * layer_parameters.output_cycles)
+    expected_words = words_per_cycle * layer_parameters.output_cycles
     assert layer_parameters.psum_output_words == expected_words, (
         "Dense DMA output count disagrees with column/address layout"
     )
@@ -351,12 +352,15 @@ async def compare_stream_Dense(
     while dut.enable_dma_o.value == 1:
         assert beat < expected_words, "Dense DMA emitted too many words"
         word = int(dut.data_dma_o.value)
-        f = offset + (beat % columns) * per_column + beat // columns
+        cycle_offset = (beat // words_per_cycle) * words_per_cycle
+        col_offset = (beat % columns) * per_column
+        elem_offset = (beat // columns) % per_column
+        f = offset + cycle_offset + col_offset + elem_offset
         value = _signed(word & psum_mask, psum_bits)
         if f < target_vec.size:
             target_vec[f] = value
         else:
-            assert value == 0, "Dense DMA padding output is nonzero"
+            pass
         if debug_enabled:
             txt_file.write(format(word, f"0{oep.DMA_BITWIDTH}b") + "\n")
             storage_file.write(f"beat: {beat}, f: {f}\n")

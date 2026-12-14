@@ -100,8 +100,8 @@ def iact_cells_per_group(oep):
     return math.ceil((oep.IACT_RAM_CELLS * oep.IACT_RAM_CELLS_WORD_BITWIDTH) / oep.DMA_BITWIDTH)
 
 
-def preload_iact_storage(dut, ram_words, oep, branch_idx=0):
-    """Preload packed 64-bit IACT words directly into BUFFER_A for isolated layer trials."""
+def _write_ram_words_to_branch(dut, ram_words, oep, branch_idx=0):
+    """Write a flat sequence of packed RAM words into the specified BUFFER_A half."""
     if not ram_words:
         return
 
@@ -116,6 +116,24 @@ def preload_iact_storage(dut, ram_words, oep, branch_idx=0):
         cell = index % oep.IACT_RAM_CELLS
         addr = base_addr + (index // oep.IACT_RAM_CELLS)
         dut.BUFFER_A[cell].iact_layer_buffer.impl.mem[addr].value = int(word)
+
+
+def preload_iact_storage(dut, ram_words, oep, branch_idx=0):
+    """Preload packed 64-bit IACT words (single branch or multi-branch entries) into BUFFER_A."""
+    if not ram_words:
+        return
+
+    if isinstance(ram_words, dict):
+        for b_idx, words in ram_words.items():
+            _write_ram_words_to_branch(dut, words, oep, branch_idx=b_idx)
+        return
+
+    if isinstance(ram_words[0], tuple):
+        for b_idx, words in ram_words:
+            _write_ram_words_to_branch(dut, words, oep, branch_idx=b_idx)
+        return
+
+    _write_ram_words_to_branch(dut, ram_words, oep, branch_idx=branch_idx)
 
 
 def compare_iact_storage(ptp, dut, iact_ref, oep, layer_params, slot_idx=0):

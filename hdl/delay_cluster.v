@@ -87,9 +87,9 @@ module delay_cluster #(
   reg [NUM_STAGES-1:0]               ready_regs;
 
   // Register for the current stage (updated on each clock cycle)
-  reg [NUM_STAGES*DATA_BITWIDTH-1:0] data_stage;
-  reg [NUM_STAGES-1:0]               enable_stage;
-  reg [NUM_STAGES-1:0]               ready_stage;
+  wire [NUM_STAGES*DATA_BITWIDTH-1:0] data_stage;
+  wire [NUM_STAGES-1:0]               enable_stage;
+  wire [NUM_STAGES-1:0]               ready_stage;
 
   // Generate shift register update logic
   generate

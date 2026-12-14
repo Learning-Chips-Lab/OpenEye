@@ -209,7 +209,7 @@ class DRAMContents:
 
             elif "dense" in lname or "gemm" in lname or "matmul" in lname:
                 quant_w = rng.integers(
-                    -64, 63, size=(layer_param.filters, layer_param.iact_size_x), dtype=DRAM_DTYPE
+                    -128, 127, size=(layer_param.filters, layer_param.iact_size_x), dtype=DRAM_DTYPE
                 )
                 if sparse_wghts:
                     f_idx = np.arange(quant_w.shape[0])[:, None]
@@ -233,20 +233,17 @@ class DRAMContents:
                         layer_param.input_shape[1],
                         layer_param.input_shape[2],
                     )
-                    iacts = rng.integers(-32, 31, size=shape, dtype=DRAM_DTYPE)
-                    if sparse_iacts:
-                        c_idx = np.arange(shape[0])[:, None, None]
-                        x_idx = np.arange(shape[1])[None, :, None]
-                        y_idx = np.arange(shape[2])[None, None, :]
-                        sparse_mask = ((c_idx + x_idx + y_idx) & 1) == 0
+                    sparsity_prob = 0.0
 
-                        _replace_zeros_with_unit_signs(iacts, rng)
+                    iacts = rng.integers(-128, 128, size=shape, dtype=DRAM_DTYPE)
+                    _replace_zeros_with_unit_signs(iacts, rng)
+
+                    if True:
+                        sparse_mask = rng.random(size=shape) < sparsity_prob
                         iacts[sparse_mask] = 0
-                    else:
-                        _replace_zeros_with_unit_signs(iacts, rng)
 
                     self.fmap[name][0] = iacts
 
                 elif "dense" in lname or "gemm" in lname or "matmul" in lname:
-                    iacts = rng.integers(-16, 15, size=(layer_param.iact_size_x,), dtype=DRAM_DTYPE)
+                    iacts = rng.integers(-128, 127, size=(layer_param.iact_size_x,), dtype=DRAM_DTYPE)
                     self.fmap[name][0] = _replace_zeros_with_unit_signs(iacts, rng)

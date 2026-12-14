@@ -45,7 +45,7 @@ class LayerArtifact:
     quantized_results: Any = None
     output_order: Any = None
     streams: list[Any] = field(default_factory=list)
-    preloaded_iact_words: list[int] | None = None
+    preloaded_iact_words: dict[int, list[int]] | list[int] | None = None
     iact_input_branch: int = 0
 
 
@@ -387,7 +387,8 @@ def precompute_model_artifacts(
                     layer_parameters[output_layer],
                 )
 
-    pending_iact_preload: dict[str, tuple[list[int], int]] = {}
+    # Map: target_layer_name -> {branch_idx: packed_ram_words}
+    pending_iact_preload: dict[str, dict[int, list[int]]] = {}
 
     # 3. Forward topological pass: compute golden references & DMA streams for ALL layers
     artifacts: list[LayerArtifact] = []
@@ -417,7 +418,8 @@ def precompute_model_artifacts(
                 for layer_repetition in range(lpar.needed_total_transmissions):
                     gtu.create_stream_file(streams[layer_repetition], lpar, layer_repetition)
 
-        preload_words, preload_branch = pending_iact_preload.get(layer_name, (None, 0))
+        preload_map = pending_iact_preload.get(layer_name)
+        preload_branch = next(iter(preload_map), 0) if preload_map else 0
         ref_snapshot = copy.deepcopy(calculated_results)
 
         quantized_results = calculated_results
@@ -430,24 +432,43 @@ def precompute_model_artifacts(
             ):
                 quantized_results = slo.quantize_dict(calculated_results, lpar)
 
-            packed_words = rtl_test_utils._to_ram_format(
-                rtl_test_utils._iact_buffer_words(openeye_parameter, lpar, quantized_results),
-                openeye_parameter,
-                lpar,
-            )
-            out_branch = int(getattr(lpar, "choose_iact_storage_output", 0))
-
-            for output_layer in next_layers:
-                target_slot = edge_to_slot[(layer_name, output_layer)]
-                target_slots.append((output_layer, target_slot))
-                dram.fmap[output_layer][target_slot] = tum.fill_dram_with_ref(
-                    quantized_results,
-                    dram.fmap[output_layer][target_slot],
+            if "concat" in layer_name:
+                # Concat does not run on hardware; forward each incoming branch's preloaded
+                # IACT RAM words into its respective storage half on the downstream layer.
+                incoming_branches = pending_iact_preload.get(layer_name, {})
+                for output_layer in next_layers:
+                    target_slot = edge_to_slot[(layer_name, output_layer)]
+                    target_slots.append((output_layer, target_slot))
+                    dram.fmap[output_layer][target_slot] = tum.fill_dram_with_ref(
+                        quantized_results,
+                        dram.fmap[output_layer][target_slot],
+                        lpar,
+                        layer_parameters[output_layer],
+                    )
+                    if incoming_branches:
+                        dest = pending_iact_preload.setdefault(output_layer, {})
+                        for b_idx, words in incoming_branches.items():
+                            dest[b_idx] = words
+            else:
+                packed_words = rtl_test_utils._to_ram_format(
+                    rtl_test_utils._iact_buffer_words(openeye_parameter, lpar, quantized_results),
+                    openeye_parameter,
                     lpar,
-                    layer_parameters[output_layer],
                 )
-                if packed_words is not None:
-                    pending_iact_preload[output_layer] = (packed_words, out_branch)
+                out_branch = int(getattr(lpar, "choose_iact_storage_output", 0))
+
+                for output_layer in next_layers:
+                    target_slot = edge_to_slot[(layer_name, output_layer)]
+                    target_slots.append((output_layer, target_slot))
+                    dram.fmap[output_layer][target_slot] = tum.fill_dram_with_ref(
+                        quantized_results,
+                        dram.fmap[output_layer][target_slot],
+                        lpar,
+                        layer_parameters[output_layer],
+                    )
+                    if packed_words is not None:
+                        branch_key = target_slot if "concat" in output_layer else out_branch
+                        pending_iact_preload.setdefault(output_layer, {})[branch_key] = packed_words
 
         artifacts.append(
             LayerArtifact(
@@ -461,7 +482,7 @@ def precompute_model_artifacts(
                 quantized_results=quantized_results,
                 output_order=output_order,
                 streams=streams,
-                preloaded_iact_words=preload_words,
+                preloaded_iact_words=preload_map,
                 iact_input_branch=preload_branch,
             )
         )

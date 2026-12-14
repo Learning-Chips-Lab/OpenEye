@@ -487,15 +487,15 @@ module OpenEye_Cluster #(
         assign pe_iact_enable            = glb_cluster_iact_enable;
 
       for (i = 0; i < NUM_GLB_IACT; i = i + 1) begin : zero_gen
-        assign ready_src_top_iact     = '0;
-        assign ready_src_side_iact    = '0;
-        assign ready_src_bottom_iact  = '0;
-        assign data_dst_top_iact      = '0;
-        assign data_dst_side_iact     = '0;
-        assign data_dst_bottom_iact   = '0;
-        assign enable_dst_top_iact    = '0;
-        assign enable_dst_side_iact   = '0;
-        assign enable_dst_bottom_iact = '0;
+        assign ready_src_top_iact     = 0;
+        assign ready_src_side_iact    = 0;
+        assign ready_src_bottom_iact  = 0;
+        assign data_dst_top_iact      = 0;
+        assign data_dst_side_iact     = 0;
+        assign data_dst_bottom_iact   = 0;
+        assign enable_dst_top_iact    = 0;
+        assign enable_dst_side_iact   = 0;
+        assign enable_dst_bottom_iact = 0;
       end
 
       end else begin : router_iact_gen
@@ -564,9 +564,9 @@ module OpenEye_Cluster #(
       assign delay_cluster_enable_in    = pe_router_psum_enable_out;
 
       for (j = 0; j < NUM_GLB_PSUM; j = j + 1) begin : zero_gen
-        assign ready_src_top_psum[j] = '0;
-        assign data_dst_bottom_psum[j]    = '0;
-        assign enable_dst_bottom_psum[j]  = '0;
+        assign ready_src_top_psum[j] = 0;
+        assign data_dst_bottom_psum[j]    = 0;
+        assign enable_dst_bottom_psum[j]  = 0;
       end
 
     end else begin : router_psum_gen
@@ -619,9 +619,9 @@ module OpenEye_Cluster #(
     assign pe_wght_enable         = glb_cluster_wght_enable;
 
     for (k = 0; k < NUM_GLB_WGHT; k = k + 1) begin : zero_gen
-      assign ready_src_side_wght[k]  = '0;
-      assign data_dst_side_wght[k]   = '0;
-      assign enable_dst_side_wght[k] = '0;
+      assign ready_src_side_wght[k]  = 0;
+      assign data_dst_side_wght[k]   = 0;
+      assign enable_dst_side_wght[k] = 0;
     end
 
     end else begin : router_wght_gen

@@ -3,7 +3,7 @@ __pycache__/
 *.py[codz]
 *$py.class
 *.pkl
-
+*.png
 # C extensions
 *.so
 

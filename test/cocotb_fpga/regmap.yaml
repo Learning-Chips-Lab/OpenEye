@@ -87,10 +87,10 @@ registers:
   - {name: iact_write_inc_2, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
   - {name: iact_write_inc_3, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
   - {name: pagu_wght_limit, width: 10}
-  - {name: psum_pagu_cs_limit_0, width: 4}
-  - {name: psum_pagu_cs_limit_1, width: 4}
-  - {name: psum_pagu_cs_limit_2, width: 4}
-  - {name: psum_pagu_cs_limit_3, width: 4}
+  - {name: psum_pagu_cs_limit_0, width: int(LIMIT_SIZE_PSUM)}
+  - {name: psum_pagu_cs_limit_1, width: int(LIMIT_SIZE_PSUM)}
+  - {name: psum_pagu_cs_limit_2, width: int(LIMIT_SIZE_PSUM)}
+  - {name: psum_pagu_cs_limit_3, width: int(LIMIT_SIZE_PSUM)}
   - {name: psum_pagu_cs_inc_0, width: 4}
   - {name: psum_pagu_cs_inc_1, width: 4}
   - {name: psum_pagu_cs_inc_2, width: 4}
@@ -105,7 +105,7 @@ registers:
   - {name: psum_pagu_addr_inc_2, width: int(BUFFER_WIDTH_PSUM)}
   - {name: psum_pagu_addr_inc_3, width: int(BUFFER_WIDTH_PSUM)}
   - {name: psum_pagu_addr_inc_4, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: concat_limit, width: 12}
+  - {name: concat_limit, width: 16}
   
   
 

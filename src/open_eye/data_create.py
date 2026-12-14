@@ -102,7 +102,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             )(shared_conv)
             
             path_b = tf.keras.layers.Conv2D(
-                filters, (3, 3), 
+                filters, (1, 1), 
                 padding="same", strides=strides, name="path_B_conv2d"
             )(shared_conv)
                 
@@ -197,7 +197,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
         case "MNIST":
             x_axis = 28
             y_axis = 28
-            channels = 2
+            channels = 1
             filters = 16
             pool_x_axis = 2
             pool_y_axis = 2
@@ -265,7 +265,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             alpha = 0.25
             inputsize_x = 224
             inputsize_y = 224
-            channels = 16
+            channels = 4
             outputsize = 1000
             # Block 1
             model.add(tf.keras.layers.Conv2D(int(64 * alpha), (3, 3), activation='relu', padding='same', input_shape=(inputsize_x, inputsize_y, channels)))
@@ -308,12 +308,104 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             model.add(tf.keras.layers.Dense(int(4096 * alpha), activation='relu', use_bias=True))
             # Outputsize (Anzahl der Klassen) skaliert standardmäßig nicht mit alpha
             model.add(tf.keras.layers.Dense(units=outputsize, activation='softmax', use_bias=True))
+        case "SqueezeNet":
+            # SqueezeNet 1.1 with 2x2 MaxPooling and configurable width multiplier alpha
+            alpha = float(os.environ.get("SQUEEZENET_ALPHA", os.environ.get("ALPHA", 0.5)))
+            num_classes = 16
 
+            def _ch(c: int) -> int:
+                return max(2, int(round(c * alpha)))
+
+            def _fire_module(x, fire_id: int, squeeze_ch: int, expand_ch: int):
+                s_ch = _ch(squeeze_ch)
+                e_ch = _ch(expand_ch)
+                squeeze = tf.keras.layers.Conv2D(
+                    s_ch,
+                    (1, 1),
+                    padding="same",
+                    strides=(1, 1),
+                    activation="relu",
+                    name=f"fire{fire_id}_squeeze_conv2d",
+                )(x)
+                expand_1x1 = tf.keras.layers.Conv2D(
+                    e_ch,
+                    (1, 1),
+                    padding="same",
+                    strides=(1, 1),
+                    activation="relu",
+                    name=f"fire{fire_id}_expand1x1_conv2d",
+                )(squeeze)
+                expand_3x3 = tf.keras.layers.Conv2D(
+                    e_ch,
+                    (3, 3),
+                    padding="same",
+                    strides=(1, 1),
+                    activation="relu",
+                    name=f"fire{fire_id}_expand3x3_conv2d",
+                )(squeeze)
+                return tf.keras.layers.Concatenate(
+                    axis=-1, name=f"fire{fire_id}_concat"
+                )([expand_1x1, expand_3x3])
+
+            inputs = tf.keras.Input(
+                shape=(224, 224, 4), name="input_layer"
+            )
+
+            # Stem: conv1 (3x3, stride 2 in SqueezeNet 1.1) + 2x2 MaxPool
+            x = tf.keras.layers.Conv2D(
+                _ch(64),
+                (3, 3),
+                padding="same",
+                strides=(2, 2),
+                activation="relu",
+                name="stem_conv2d",
+            )(inputs)
+            x = tf.keras.layers.MaxPooling2D(
+                pool_size=(2, 2), strides=(2, 2), padding="valid", name="pool1_max_pooling2d"
+            )(x)
+
+            # Fire2 & Fire3 -> 2x2 MaxPool
+            x = _fire_module(x, fire_id=2, squeeze_ch=16, expand_ch=64)
+            x = _fire_module(x, fire_id=3, squeeze_ch=16, expand_ch=64)
+            x = tf.keras.layers.MaxPooling2D(
+                pool_size=(2, 2), strides=(2, 2), padding="valid", name="pool3_max_pooling2d"
+            )(x)
+
+            # Fire4 & Fire5 -> 2x2 MaxPool
+            x = _fire_module(x, fire_id=4, squeeze_ch=32, expand_ch=128)
+            x = _fire_module(x, fire_id=5, squeeze_ch=32, expand_ch=128)
+            x = tf.keras.layers.MaxPooling2D(
+                pool_size=(2, 2), strides=(2, 2), padding="valid", name="pool5_max_pooling2d"
+            )(x)
+
+            # Fire6, Fire7, Fire8, Fire9
+            x = _fire_module(x, fire_id=6, squeeze_ch=48, expand_ch=192)
+            x = _fire_module(x, fire_id=7, squeeze_ch=48, expand_ch=192)
+            x = _fire_module(x, fire_id=8, squeeze_ch=64, expand_ch=256)
+            x = _fire_module(x, fire_id=9, squeeze_ch=64, expand_ch=256)
+
+            # Final classifier conv10 (1x1)
+            outputs = tf.keras.layers.Conv2D(
+                num_classes,
+                (1, 1),
+                padding="same",
+                strides=(1, 1),
+                activation="relu",
+                name="final_conv2d",
+            )(x)
+
+            model = tf.keras.Model(inputs=inputs, outputs=outputs)
         case "MLP":
-            inputsize_x = 6
-            model.add(tf.keras.layers.Dense(input_shape=(1,1,inputsize_x), units=32, use_bias = True))
-            model.add(tf.keras.layers.Dense(units=16, use_bias = True))
-            #model.add(tf.keras.layers.Dense(units=4, use_bias = True))
+            model.add(tf.keras.layers.Conv2D(int(16), (3, 3), activation='relu', padding='same', input_shape=(inputsize_x, inputsize_y, channels)))
+            
+            model.add(tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2)))
+
+            # Classification Block
+            model.add(tf.keras.layers.Flatten())
+            #model.add(tf.keras.layers.Dense(input_shape=(1,1,inputsize_x), units=1000, use_bias = True))
+            #model.add(tf.keras.layers.Dense(units=500, use_bias = True))
+            model.add(tf.keras.layers.Dense(units=1024, use_bias = True))
+            model.add(tf.keras.layers.Dense(units=1024, use_bias = True))
             """
             model.add(tf.keras.layers.Flatten())
 
