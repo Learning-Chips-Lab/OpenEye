@@ -1,0 +1,31 @@
+name: Mirror main to Codeberg
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+concurrency: codeberg-main-mirror
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download GitHub main
+        run: |
+          git clone --bare --single-branch --branch main --no-tags \
+            https://github.com/Learning-Chips-Lab/OpenEye.git openeye.git
+
+      - name: Push main to Codeberg
+        env:
+          CODEBERG_USER: ${{ vars.CODEBERGUSER }}
+          CODEBERG_TOKEN: ${{ secrets.CODEBERGTOKEN }}
+        run: |
+          umask 077
+          trap 'rm -f "$HOME/.netrc"' EXIT
+          printf 'machine codeberg.org login %s password %s\n' \
+            "$CODEBERG_USER" "$CODEBERG_TOKEN" > "$HOME/.netrc"
+
+          git -C openeye.git push --no-follow-tags \
+            https://codeberg.org/FEntwumS/OpenEye.git \
+            refs/heads/main:refs/heads/main
