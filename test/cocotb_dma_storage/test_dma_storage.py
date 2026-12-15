@@ -1,0 +1,119 @@
+# This file is part of the OpenEye project.
+# © Fachhochschule Dortmund – University of Applied Sciences and Arts (until 2025), Universität Duisburg-Essen (since 2025).
+# SPDX-License-Identifier: SHL-2.1
+# For more details, see the LICENSE file in the root directory of this project.
+"""Unit test of the generated dma_storage.v: packed parameters must arrive at the output ports."""
+import importlib.util
+import os
+import random
+from pathlib import Path
+
+import cocotb
+import pytest
+from cocotb.clock import Clock
+from cocotb.triggers import FallingEdge
+
+REGMAP_DIR = str(Path(__file__).resolve().parents[1] / "cocotb_fpga")
+
+FEATURES_ON = {
+    "BRANCHES": "2", "STRIDE_ENABLED": "1", "DEPTHWISE_ENABLED": "1", "MAX_POOLING": "1", "AVERAGE_POOLING": "0",
+    "CLUSTER_ROWS": "2", "CLUSTER_COLUMNS": "2", "BUFFER_WIDTH_IACT": "17", "BUFFER_WIDTH_PSUM": "19",
+    "BUFFER_WIDTH_WGHT": "19", "CHANNEL_CYCLE_WIDTH": "12", "LIMIT_SIZE_IACT": "18", "LIMIT_SIZE_PSUM": "16",
+}
+FEATURES_OFF = FEATURES_ON | {
+    "BRANCHES": "1", "STRIDE_ENABLED": "0", "DEPTHWISE_ENABLED": "0", "MAX_POOLING": "0",
+}
+OPTIONAL = {"stride_x", "stride_y", "dw_mode", "max_pooling", "choose_iact_buffer_output",
+            "choose_iact_buffer_input", "concat_limit"}
+
+
+def set_configuration(monkeypatch, config, dma_bitwidth):
+    for name, value in (config | {"DMA_BITWIDTH": str(dma_bitwidth)}).items():
+        monkeypatch.setenv(name, value)
+
+
+def random_values(registers):
+    return {reg["name"]: random.getrandbits(reg["width"]) for reg in registers if reg["enabled"]}
+
+
+@cocotb.test()
+async def random_parameters(dut):
+    """Two or more layers one after the other, with gaps in the stream."""
+    from open_eye import generator
+
+    registers, _, dma_bitwidth = generator.layout_registers(REGMAP_DIR)
+    cocotb.start_soon(Clock(dut.clk_i, 10, unit="ns").start())
+    dut.rst_ni.value, dut.write_en.value, dut.dma_data_i.value = 0, 0, 0
+    await FallingEdge(dut.clk_i)
+    dut.rst_ni.value = 1
+    full = {reg["name"]: (1 << reg["width"]) - 1 for reg in registers if reg["enabled"]}
+    for values in [full, {}] + [random_values(registers) for _ in range(50)]:
+        for word in generator.pack_registers(values, REGMAP_DIR):
+            while random.random() < 0.3:
+                dut.write_en.value, dut.dma_data_i.value = 0, random.getrandbits(dma_bitwidth)
+                await FallingEdge(dut.clk_i)
+            dut.write_en.value, dut.dma_data_i.value = 1, word
+            await FallingEdge(dut.clk_i)
+        dut.write_en.value = 0
+        await FallingEdge(dut.clk_i)
+        for reg in registers:
+            port = getattr(dut, reg["name"]).value
+            assert len(port) == reg["width"], f"{reg['name']}: port has {len(port)} bits, not {reg['width']}"
+            assert int(port) == values.get(reg["name"], 0), f"{reg['name']}: wrong value"
+
+
+@pytest.mark.parametrize("dma_bitwidth", [32, 64, 128])
+@pytest.mark.parametrize("config", [FEATURES_ON, FEATURES_OFF], ids=["features_on", "features_off"])
+def test_dma_storage(tmp_path, monkeypatch, config, dma_bitwidth):
+    from cocotb_test.simulator import run
+    from open_eye import generator
+
+    set_configuration(monkeypatch, config, dma_bitwidth)
+    monkeypatch.chdir(tmp_path)  # shared_config.json is written into the current directory
+    generator.create_regmap_params_vh_file(REGMAP_DIR, str(tmp_path), str(tmp_path), str(tmp_path))
+    run(
+        verilog_sources=[str(tmp_path / "dma_storage.v")],
+        includes=[str(tmp_path)],
+        toplevel="dma_storage",
+        module="test_dma_storage",
+        python_search=[os.path.dirname(os.path.abspath(__file__))],
+        compile_args=["-g2012"],
+        sim_build=str(tmp_path / "sim_build"),
+    )
+
+
+@pytest.mark.parametrize("dma_bitwidth", [32, 64, 128])
+@pytest.mark.parametrize("config", [FEATURES_ON, FEATURES_OFF], ids=["features_on", "features_off"])
+def test_stream_is_gapless(tmp_path, monkeypatch, config, dma_bitwidth):
+    """No unused bits between the registers; the generated regmap_pack.py packs in the same way."""
+    from open_eye import generator
+
+    set_configuration(monkeypatch, config, dma_bitwidth)
+    monkeypatch.chdir(tmp_path)
+    registers, transmissions, _ = generator.layout_registers(REGMAP_DIR)
+    sent = [reg for reg in registers if reg["enabled"]]
+    assert transmissions == -(-sum(reg["width"] for reg in sent) // dma_bitwidth)
+    assert all(a["pos"] + a["width"] == b["pos"] for a, b in zip(sent, sent[1:]))
+    disabled = {reg["name"] for reg in registers if not reg["enabled"]}
+    assert disabled == {"pooling_mode"} | (OPTIONAL if config is FEATURES_OFF else set())
+
+    generator.create_regmap_params_vh_file(REGMAP_DIR, str(tmp_path), str(tmp_path), str(tmp_path))
+    spec = importlib.util.spec_from_file_location("generated_pack", tmp_path / "regmap_pack.py")
+    generated = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generated)
+    values = random_values(registers)
+    words = generator.pack_registers(values, REGMAP_DIR)
+    assert len(words) == transmissions and generated.pack_registers(values) == words
+    assert generated.unpack_registers(words) == values
+    assert generator.unpack_registers(words, REGMAP_DIR) == values | {name: 0 for name in disabled}
+
+
+def test_disabled_registers(monkeypatch):
+    """Values that need a missing feature raise an error; stride 1 is what the hardware uses anyway."""
+    from open_eye import generator
+
+    set_configuration(monkeypatch, FEATURES_OFF, 64)
+    generator.pack_registers({"stride_x": 1, "stride_y": 1, "dw_mode": 0, "concat_limit": 0}, REGMAP_DIR)
+    for name, value in (("stride_x", 2), ("dw_mode", 1), ("max_pooling", 1), ("concat_limit", 7)):
+        with pytest.raises(ValueError, match=name):
+            generator.pack_registers({name: value}, REGMAP_DIR)

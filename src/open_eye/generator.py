@@ -43,15 +43,31 @@ def eval_width(width, ctx):
         raise TypeError("Invalid width type")
 
 
-def layout_registers(regmap_yaml_path):
-    """Evaluate the register widths of regmap.yaml and pack them into DMA words.
+def eval_enable(enable, ctx):
+    """Evaluate the optional enable field of a register; without it the register is always sent."""
+    if isinstance(enable, str):
+        enable = eval(enable, {"__builtins__": {}}, ctx)
+    return bool(enable)
 
-    Returns (transmissions, dma_bitwidth), where transmissions is a list of
-    DMA words, each a list of {name, width, trans, pos} entries. This is the
-    single definition of the status-word layout: the regmap files written
-    below and the TRANSMISSIONS count in parameters_FPGA.vh
-    (vh_file_creator) must both come from it, because widths scale with the
-    array configuration and so does the number of words.
+
+def layout_registers(regmap_yaml_path):
+    """Evaluate the register widths of regmap.yaml and place them in the stream.
+
+    The registers form one gapless bit stream: each one starts right behind
+    the previous one and may span several DMA words. Word n of the stream
+    holds the bits n * dma_bitwidth and up.
+
+    A register whose enable expression is 0 takes no bits in the stream.
+    dma_storage.v keeps its output port in full width and drives it with 0.
+
+    Returns (registers, transmissions, dma_bitwidth), where registers is a
+    list of {name, width, enabled, off_value, pos} entries (pos is the first
+    bit in the stream) and transmissions the number of DMA words. off_value is
+    the value the hardware uses instead if the register is disabled. This is the single definition
+    of the status-word layout: the regmap files written below and the
+    TRANSMISSIONS count in parameters_FPGA.vh (vh_file_creator) must both come
+    from it, because widths scale with the array configuration and so does the
+    number of words.
     """
     YAML_FILE = os.path.join(regmap_yaml_path, "regmap.yaml")
 
@@ -80,46 +96,34 @@ def layout_registers(regmap_yaml_path):
     # file than on the parameter object (see vh_file_creator.create_vh_file).
     oep_ctx["CLUSTER_ROWS"] = openeye_parameter.Clusters_Y
     oep_ctx["CLUSTER_COLUMNS"] = openeye_parameter.Clusters_X
-    env_ctx = dict(os.environ)
+    # Empty variables count as not set, as in open_eye_parameters.
+    env_ctx = {name: value for name, value in os.environ.items() if value != ""}
     comb_ctx = context | oep_ctx | env_ctx
+
+    layout = []
+    bitpos = 0
     for reg in registers:
-        reg["width"] = eval_width(reg["width"], comb_ctx)
+        width = eval_width(reg["width"], comb_ctx)
+        enabled = eval_enable(reg.get("enable", 1), comb_ctx)
+        layout.append({
+            "name": reg["name"],
+            "width": width,
+            "enabled": enabled,
+            "off_value": int(reg.get("off_value", 0)),
+            "pos": bitpos,
+        })
+        if enabled:
+            bitpos += width
 
-    transmissions = []      
-    current_trans = []      
-    bitpos = 0              
-    trans_id = 0            
+    transmissions = (bitpos + dma_bitwidth - 1) // dma_bitwidth
 
-    for reg in registers:
-        width = int(reg["width"])
-
-        if bitpos + width > dma_bitwidth:
-            transmissions.append(current_trans)
-            current_trans = []
-            bitpos = 0
-            trans_id += 1
-
-        reg_entry = {
-            "name": reg["name"],      
-            "width": width,           
-            "trans": trans_id,        
-            "pos": bitpos             
-        }
-        current_trans.append(reg_entry)
-        bitpos += width  
-
-    if current_trans:
-        transmissions.append(current_trans)
-
-    num_transmissions = len(transmissions)
-
-    return transmissions, dma_bitwidth
+    return layout, transmissions, dma_bitwidth
 
 
 def regmap_transmissions(regmap_yaml_path):
     """Number of DMA status words regmap.yaml packs into for this configuration."""
-    transmissions, _ = layout_registers(regmap_yaml_path)
-    return len(transmissions)
+    _, transmissions, _ = layout_registers(regmap_yaml_path)
+    return transmissions
 
 
 def _default_regmap_dir():
@@ -129,31 +133,39 @@ def _default_regmap_dir():
 
 
 def pack_registers(values, regmap_yaml_path=None):
-    transmissions, _ = layout_registers(regmap_yaml_path or _default_regmap_dir())
-    known = {reg["name"] for regs in transmissions for reg in regs}
-    unknown = sorted(set(values) - known)
+    """Pack the register values into the DMA words of the parameter stream.
+
+    A disabled register is not sent. A value that the hardware cannot use
+    without it raises a ValueError (0 always means "feature not used").
+    """
+    registers, transmissions, dma_bitwidth = layout_registers(regmap_yaml_path or _default_regmap_dir())
+    unknown = sorted(set(values) - {reg["name"] for reg in registers})
     if unknown:
         raise KeyError(
             "pack_registers: %d key(s) match no register in regmap.yaml: %s. "
             "Check the spelling against the register list." % (len(unknown), ", ".join(unknown))
         )
-    words = [0] * len(transmissions)
-    for regs in transmissions:
-        for reg in regs:
-            val = int(values.get(reg["name"], 0))
-            mask = (1 << reg["width"]) - 1
-            words[reg["trans"]] |= (val & mask) << reg["pos"]
-    return words
+    stream = 0
+    for reg in registers:
+        value = int(values.get(reg["name"], 0))
+        if not reg["enabled"]:
+            if value not in (0, reg["off_value"]):
+                raise ValueError(
+                    "pack_registers: the layer needs %s = %d, but this hardware configuration has the "
+                    "register disabled (see enable in regmap.yaml)." % (reg["name"], value)
+                )
+            continue
+        stream |= (value & ((1 << reg["width"]) - 1)) << reg["pos"]
+    word_mask = (1 << dma_bitwidth) - 1
+    return [(stream >> (i * dma_bitwidth)) & word_mask for i in range(transmissions)]
 
 
 def unpack_registers(words, regmap_yaml_path=None):
-    transmissions, _ = layout_registers(regmap_yaml_path or _default_regmap_dir())
-    values = {}
-    for regs in transmissions:
-        for reg in regs:
-            mask = (1 << reg["width"]) - 1
-            values[reg["name"]] = (int(words[reg["trans"]]) >> reg["pos"]) & mask
-    return values
+    """Inverse of pack_registers; disabled registers are 0, like the ports of dma_storage.v."""
+    registers, transmissions, dma_bitwidth = layout_registers(regmap_yaml_path or _default_regmap_dir())
+    stream = sum(int(words[i]) << (i * dma_bitwidth) for i in range(transmissions))
+    return {reg["name"]: (stream >> reg["pos"]) & ((1 << reg["width"]) - 1) if reg["enabled"] else 0
+            for reg in registers}
 
 
 def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v_path=None, output_py_path=None):
@@ -174,8 +186,7 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
     PYTHON_OUT = os.path.join(output_py_path, "regmap_pack.py")
     DMA_STORAGE_OUT = os.path.join(output_v_path, "dma_storage.v")
 
-    transmissions, dma_bitwidth = layout_registers(regmap_yaml_path)
-    num_transmissions = len(transmissions)
+    registers, num_transmissions, dma_bitwidth = layout_registers(regmap_yaml_path)
 
     config_data = {
         "TRANSMISSIONS": num_transmissions
@@ -190,17 +201,10 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
         vf.write(f"parameter DMA_BITWIDTH = {dma_bitwidth};\n")
         vf.write(f"parameter TRANSMISSIONS = {num_transmissions};\n\n")
 
-        for tid, regs in enumerate(transmissions):
-            vf.write(f"// Transmission {tid} Offsets\n")
-            for i, reg in enumerate(regs):
-                pname = f"PARAMETER_POS_{tid}_{i}"
-                if i == 0:
-                    vf.write(f"parameter {pname} = 0;\n")
-                else:
-                    prev_name = f"PARAMETER_POS_{tid}_{i-1}"
-                    prev_width = regs[i-1]['width']
-                    vf.write(f"parameter {pname} = {prev_name} + {prev_width};\n")
-            vf.write("\n")
+        vf.write("// First bit of every register in the gapless parameter stream\n")
+        for reg in (r for r in registers if r["enabled"]):
+            vf.write(f"parameter PARAMETER_POS_{reg['name']} = {reg['pos']};\n")
+        vf.write("\n")
         vf.write("`endif // REGMAP_PARAMS_VH\n")
 
     print(f"[OK] Verilog parameters written to {VERILOG_PARAMS_OUT}.")
@@ -211,25 +215,21 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
         pf.write(f"DMA_BITWIDTH = {dma_bitwidth}\n")
         pf.write(f"TRANSMISSIONS = {num_transmissions}\n\n")
         pf.write("REGISTERS = [\n")
-        for regs in transmissions:
-            for reg in regs:
-                pf.write(f"    {{'name': '{reg['name']}', 'width': {reg['width']}, 'trans': {reg['trans']}, 'pos': {reg['pos']}}},\n")
+        for reg in (r for r in registers if r["enabled"]):
+            pf.write(f"    {{'name': '{reg['name']}', 'width': {reg['width']}, 'pos': {reg['pos']}}},\n")
         pf.write("]\n\n")
 
         pf.write("def pack_registers(values):\n")
-        pf.write("    words = [0] * TRANSMISSIONS\n")
+        pf.write("    stream = 0\n")
         pf.write("    for reg in REGISTERS:\n")
-        pf.write("        val = values.get(reg['name'], 0)\n")
         pf.write("        mask = (1 << reg['width']) - 1\n")
-        pf.write("        words[reg['trans']] |= (val & mask) << reg['pos']\n")
-        pf.write("    return words\n\n")
+        pf.write("        stream |= (values.get(reg['name'], 0) & mask) << reg['pos']\n")
+        pf.write("    word_mask = (1 << DMA_BITWIDTH) - 1\n")
+        pf.write("    return [(stream >> (i * DMA_BITWIDTH)) & word_mask for i in range(TRANSMISSIONS)]\n\n")
 
         pf.write("def unpack_registers(words):\n")
-        pf.write("    values = {}\n")
-        pf.write("    for reg in REGISTERS:\n")
-        pf.write("        mask = (1 << reg['width']) - 1\n")
-        pf.write("        values[reg['name']] = (words[reg['trans']] >> reg['pos']) & mask\n")
-        pf.write("    return values\n")
+        pf.write("    stream = sum(words[i] << (i * DMA_BITWIDTH) for i in range(TRANSMISSIONS))\n")
+        pf.write("    return {reg['name']: (stream >> reg['pos']) & ((1 << reg['width']) - 1) for reg in REGISTERS}\n")
 
     print(f"[OK] Python pack/unpack written to {PYTHON_OUT}.")
 
@@ -248,12 +248,11 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
         dv.write("    input  wire                  clk_i,\n")
         dv.write("    input  wire                  rst_ni,           // Active-low reset\n")
         dv.write("    input  wire                  write_en,         // Write enable from DMA\n")
-        dv.write(f"    input  wire [DMA_BITWIDTH-1:0] dma_data_i,  // Packed 64-bit data\n")
+        dv.write(f"    input  wire [DMA_BITWIDTH-1:0] dma_data_i,  // Packed parameter stream\n")
 
         # Output ports changed to WIRE!
-        for regs in transmissions:
-            for reg in regs:
-                dv.write(f"    output wire [{reg['width']-1}:0] {reg['name']},\n")
+        for reg in registers:
+            dv.write(f"    output wire [{reg['width']-1}:0] {reg['name']},\n")
         dv.seek(dv.tell()-2)  # Last comma removal
         dv.write("\n);\n\n")
 
@@ -267,20 +266,21 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
         dv.write("      if (!rst_ni) begin\n")
         dv.write("          pipe_chain_reg <= {(DMA_BITWIDTH * TRANSMISSIONS){1'b0}};\n")
         dv.write("      end else if (write_en) begin\n")
-        dv.write("          // Shift old data left, shift new data into the LSB stage\n")
-        dv.write("          pipe_chain_reg <= {pipe_chain_reg[(DMA_BITWIDTH * (TRANSMISSIONS-1))-1:0], dma_data_i};\n")
+        dv.write("          // Shift old data right, shift new data into the highest stage\n")
+        dv.write("          pipe_chain_reg <= {dma_data_i, pipe_chain_reg[(DMA_BITWIDTH * TRANSMISSIONS)-1:DMA_BITWIDTH]};\n")
         dv.write("      end\n")
         dv.write("  end\n\n")
 
         # Continuous Assignments for Zero-LUT Bit Slicing
-        dv.write("  // Continuous Assignments: Fixed wire routing from respective pipeline stages\n")
-        dv.write("  // Since Transmission 0 enters first, it gets shifted up to the highest stage.\n")
-        for tid, regs in enumerate(transmissions):
-            dv.write(f"\n  // --- Extraction for Transmission {tid} ---\n")
-            for i, reg in enumerate(regs):
-                pname = f"PARAMETER_POS_{tid}_{i}"
-                # Calculation of the exact bit offset within the global shift register array
-                dv.write(f"  assign {reg['name']} = pipe_chain_reg[((TRANSMISSIONS - 1 - {tid}) * DMA_BITWIDTH) + {pname} + {reg['width']-1} : ((TRANSMISSIONS - 1 - {tid}) * DMA_BITWIDTH) + {pname}];\n")
+        dv.write("  // Continuous Assignments: Fixed wire routing from the pipeline chain\n")
+        dv.write("  // After TRANSMISSIONS words, word 0 is in the lowest stage. The chain then holds\n")
+        dv.write("  // the gapless parameter stream, so a register may span several words.\n")
+        for reg in registers:
+            if not reg["enabled"]:
+                dv.write(f"  assign {reg['name']} = {reg['width']}'d0;  // disabled in this configuration\n")
+                continue
+            pname = f"PARAMETER_POS_{reg['name']}"
+            dv.write(f"  assign {reg['name']} = pipe_chain_reg[{pname} + {reg['width']-1} : {pname}];\n")
 
         dv.write("\nendmodule\n")
 

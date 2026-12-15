@@ -156,7 +156,30 @@ The YAML file defines the register layout:
 
 - **Order matters**: Parameters are packed in the order specified
 - **Width expressions**: Can use expressions like ``ceil(log2(CLUSTER_ROWS))``
-- **No gaps**: Parameters are packed tightly with no padding bits
+- **No gaps**: All parameters form one bit stream that is cut into DMA words. A parameter may span several words
+- **Optional parameters**: See :ref:`disabled_registers`
+
+.. _disabled_registers:
+
+Disabled Registers
+~~~~~~~~~~~~~~~~~~
+
+A register that only matters for an optional hardware feature can be switched off with an ``enable`` expression:
+
+.. code-block:: yaml
+
+    - {name: concat_limit, width: 16, enable: int(BRANCHES) > 1}
+    - {name: stride_x, width: 3, enable: int(STRIDE_ENABLED), off_value: 1}
+
+If the expression is 0 for the hardware configuration, the register takes no bits in the stream. Its output port in ``dma_storage.v`` keeps the full width and is driven with the constant 0, so synthesis removes the logic behind it:
+
+.. code-block:: verilog
+
+    output wire [15:0] concat_limit,
+    // ...
+    assign concat_limit = 16'd0;  // disabled in this configuration
+
+``pack_registers`` raises a ``ValueError`` if a layer needs a disabled register, i.e. if its value is neither 0 nor ``off_value``. ``off_value`` is the value the hardware uses without the register (stride 1 in the example above).
 
 Generator (generator.py)
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -167,25 +190,19 @@ The generator reads the YAML and produces three files:
 
 .. code-block:: python
 
-    transmissions = []
-    current_transmission = []
+    layout = []
     bit_position = 0
 
     for register in yaml_registers:
-        if bit_position + register.width > 64:
-            # Start new transmission
-            transmissions.append(current_transmission)
-            current_transmission = []
-            bit_position = 0
-
-        current_transmission.append({
+        layout.append({
             'name': register.name,
             'width': register.width,
-            'position': bit_position
+            'pos': bit_position            # position in the whole stream
         })
-        bit_position += register.width
+        if register.enabled:
+            bit_position += register.width
 
-    # Generate output files using transmission layout
+    transmissions = ceil(bit_position / dma_bitwidth)
 
 **Execution**:
 
@@ -209,10 +226,10 @@ Generated Files
        parameter DMA_BITWIDTH = 64;
        parameter TRANSMISSIONS = 4;
 
-       // Transmission 0 Offsets
-       parameter PARAMETER_POS_0_0 = 0;              // wght_cycles_reg
-       parameter PARAMETER_POS_0_1 = PARAMETER_POS_0_0 + 8;   // stride_x_reg
-       parameter PARAMETER_POS_0_2 = PARAMETER_POS_0_1 + 3;   // stride_y_reg
+       // First bit of every register in the gapless parameter stream
+       parameter PARAMETER_POS_stride_x = 0;
+       parameter PARAMETER_POS_stride_y = 3;
+       parameter PARAMETER_POS_skipIact_reg = 6;
        // ...
 
 2. **regmap_pack.py** (Python Pack/Unpack)
@@ -222,27 +239,19 @@ Generated Files
    .. code-block:: python
 
        REGISTERS = [
-           {'name': 'wght_cycles_reg', 'width': 8, 'trans': 0, 'pos': 0},
-           {'name': 'stride_x_reg', 'width': 3, 'trans': 0, 'pos': 8},
+           {'name': 'stride_x', 'width': 3, 'pos': 0},
+           {'name': 'stride_y', 'width': 3, 'pos': 3},
            # ...
        ]
 
        def pack_registers(values):
-           """Pack parameter dict into 64-bit words"""
-           words = [0] * TRANSMISSIONS
-           for reg in REGISTERS:
-               val = values[reg['name']]
-               mask = (1 << reg['width']) - 1
-               words[reg['trans']] |= (val & mask) << reg['pos']
-           return words
-
-       def unpack_registers(words):
-           """Unpack 64-bit words into parameter dict"""
-           values = {}
+           """Pack parameter dict into DMA words"""
+           stream = 0
            for reg in REGISTERS:
                mask = (1 << reg['width']) - 1
-               values[reg['name']] = (words[reg['trans']] >> reg['pos']) & mask
-           return values
+               stream |= (values.get(reg['name'], 0) & mask) << reg['pos']
+           word_mask = (1 << DMA_BITWIDTH) - 1
+           return [(stream >> (i * DMA_BITWIDTH)) & word_mask for i in range(TRANSMISSIONS)]
 
 3. **dma_storage.v** (Verilog Unpacking Module)
 
@@ -254,31 +263,26 @@ Generated Files
            input  wire clk_i,
            input  wire rst_ni,
            input  wire write_en,
-           input  wire [$clog2(TRANSMISSIONS)-1:0] write_addr,
            input  wire [DMA_BITWIDTH-1:0] dma_data_i,
-           output reg [7:0] wght_cycles_reg,
-           output reg [2:0] stride_x_reg,
+           output wire [2:0] stride_x,
+           output wire [2:0] stride_y,
            // ... all other parameters ...
        );
 
+       reg [(DMA_BITWIDTH * TRANSMISSIONS)-1:0] pipe_chain_reg;
+
+       // After TRANSMISSIONS words, word 0 is in the lowest stage
        always @(posedge clk_i, negedge rst_ni) begin
-           if (!rst_ni) begin
-               // Reset all registers
-               wght_cycles_reg <= 8'd0;
-               stride_x_reg <= 3'd0;
-               // ...
-           end else if (write_en) begin
-               case (write_addr)
-                   0: begin  // Transmission 0
-                       wght_cycles_reg <= dma_data_i[PARAMETER_POS_0_0 + 7 : PARAMETER_POS_0_0];
-                       stride_x_reg    <= dma_data_i[PARAMETER_POS_0_1 + 2 : PARAMETER_POS_0_1];
-                       stride_y_reg    <= dma_data_i[PARAMETER_POS_0_2 + 2 : PARAMETER_POS_0_2];
-                       // ...
-                   end
-                   // ... other transmissions ...
-               endcase
-           end
+           if (!rst_ni)
+               pipe_chain_reg <= 0;
+           else if (write_en)
+               pipe_chain_reg <= {dma_data_i, pipe_chain_reg[(DMA_BITWIDTH * TRANSMISSIONS)-1:DMA_BITWIDTH]};
        end
+
+       // Pure wiring, also for registers that span two words
+       assign stride_x = pipe_chain_reg[PARAMETER_POS_stride_x + 2 : PARAMETER_POS_stride_x];
+       assign stride_y = pipe_chain_reg[PARAMETER_POS_stride_y + 2 : PARAMETER_POS_stride_y];
+       // ...
        endmodule
 
 Data Flow
@@ -323,12 +327,11 @@ The following diagram shows how layer parameters flow from Python to hardware:
     │ DMA Controller / Testbench                         │
     │                                                    │
     │ 3. Write each word over DMA:                       │
-    │    for addr, word in enumerate(words):             │
-    │        dma_write(addr, word)                       │
+    │    for word in words:                              │
+    │        dma_write(word)                             │
     │                                                    │
     │    Signals:                                        │
     │      write_en = 1                                  │
-    │      write_addr = 0, 1, 2, 3  (transmission ID)    │
     │      dma_data_i = 64-bit word                      │
     └─────────────────┬──────────────────────────────────┘
                       │
@@ -336,16 +339,11 @@ The following diagram shows how layer parameters flow from Python to hardware:
     ┌────────────────────────────────────────────────────┐
     │ Hardware (dma_storage.v)                           │
     │                                                    │
-    │ 4. Extract parameters using bit slicing:           │
-    │    always @(posedge clk_i) begin                   │
-    │        case (write_addr)                           │
-    │            0: begin                                │
-    │                wght_cycles_reg <= dma_data_i[7:0]; │
-    │                stride_x_reg <= dma_data_i[10:8];   │
-    │                ...                                 │
-    │            end                                     │
-    │        endcase                                     │
-    │    end                                             │
+    │ 4. Shift the words into a register chain and wire  │
+    │    every parameter to its bits:                    │
+    │    assign stride_x =                               │
+    │        pipe_chain_reg[PARAMETER_POS_stride_x + 2   │
+    │                       : PARAMETER_POS_stride_x];   │
     │                                                    │
     │ Output: Individual register values                 │
     └─────────────────┬──────────────────────────────────┘
@@ -372,13 +370,13 @@ Parameters are packed using bitwise operations:
 
 .. code-block:: python
 
-    # Packing (Python)
-    word = 0
-    for param in transmission_params:
+    # Packing (Python); the stream is cut into DMA words afterwards
+    stream = 0
+    for param in params:
         value = param_values[param.name]
-        mask = (1 << param.width) - 1      # Create width-bit mask
-        masked_value = value & mask         # Mask to width bits
-        word |= masked_value << param.pos   # Shift to position and OR
+        mask = (1 << param.width) - 1         # Create width-bit mask
+        masked_value = value & mask           # Mask to width bits
+        stream |= masked_value << param.pos   # Shift to position and OR
 
 **Example**: Packing 3 parameters into transmission 0:
 
@@ -421,47 +419,6 @@ Or in Python for verification:
     stride_x    = (word >> 8) & 0x07    # Shift right 8, mask 3 bits → 1
     stride_y    = (word >> 11) & 0x07   # Shift right 11, mask 3 bits → 1
 
-Transmission Layout
-~~~~~~~~~~~~~~~~~~~
-
-Typical layout for OpenEye accelerator:
-
-**Transmission 0** (Core execution parameters):
-
-.. code-block:: text
-
-    Bit Position:  0      8  11  14 15 16 17   21   25   29      37      45         63
-                   │──────│──│──│─│─│─│───│───│───│───────│───────│─────────────│
-    Parameters:    │wght_ │sx│sy│i│w│p│psum│ker│ker│x_lines│needed_│needed_cycles│
-                   │cycles│  │  │a│g│s│_dly│_pe│_sz│  _reg │wght_cy│    _reg     │
-                   │ _reg │  │  │c│h│u│    │_cl│   │       │cles_rg│  [7:0]      │
-    Bit Width:     │  8   │3 │3 │1│1│1│ 4  │ 4 │ 4 │  8    │  8    │    8        │
-                   └──────┴──┴──┴─┴─┴─┴────┴───┴───┴───────┴───────┴─────────────┘
-
-**Transmission 1** (Buffer and sizing):
-
-.. code-block:: text
-
-    Bit Position:  0         8        16           28       36       44            55   60
-                   │────────│────────│───────────│───────│────────│────────────│───│───│
-    Parameters:    │iact_buf│iact_ch │fc_size_reg│n_cycle│iact_sz │iact_sz_y   │iad│ker│
-                   │_max_cyc│_per_pe │           │ [17:8]│ _x     │            │_nc│_pc│
-    Bit Width:     │   8    │   8    │    12     │   8   │   8    │     11     │ 5 │ 4 │
-                   └────────┴────────┴───────────┴───────┴────────┴────────────┴───┴───┘
-
-**Transmission 2** (Advanced control):
-
-.. code-block:: text
-
-    Contains 17 parameters including flags (max_pooling, store_in_psum),
-    buffer configuration, and GLB addressing parameters.
-
-**Transmission 3** (Final configuration):
-
-.. code-block:: text
-
-    Contains output flags and buffer word count.
-
 Usage Examples
 --------------
 
@@ -473,7 +430,7 @@ When adding a new parameter or modifying widths:
 .. code-block:: bash
 
     # 1. Edit regmap.yaml
-    vim hdl/config/regmap.yaml
+    vim test/cocotb_fpga/regmap.yaml
 
     # 2. Add your new parameter
     #    registers:
@@ -481,12 +438,12 @@ When adding a new parameter or modifying widths:
     #      - {name: my_new_param_reg, width: 6}
 
     # 3. Regenerate files
-    cd src/open_eye
-    python generator.py ../../hdl/config
+    cd test/cocotb_fpga
+    make gen_rtl
 
     # Files updated:
-    #   - hdl/config/include/regmap_params.vh
-    #   - hdl/config/dma_storage.v
+    #   - hdl/include/regmap_params.vh
+    #   - hdl/dma_storage.v
     #   - src/open_eye/regmap_pack.py
 
 Using in Python Code
@@ -512,9 +469,8 @@ From layer_parameters.py or test code:
     # Result: [0x..., 0x..., 0x..., 0x...]  (4 words)
 
     # Send to hardware
-    for trans_id, word in enumerate(dma_words):
+    for word in dma_words:
         dut.write_en.value = 1
-        dut.write_addr.value = trans_id
         dut.dma_data_i.value = word
         await RisingEdge(dut.clk_i)
 
@@ -598,18 +554,7 @@ For a 10-layer network:
 Bit Utilization
 ~~~~~~~~~~~~~~~~
 
-How efficiently are the 64-bit words utilized?
-
-.. code-block:: text
-
-    Transmission 0: 45 bits used / 64 bits = 70% utilization
-    Transmission 1: 60 bits used / 64 bits = 94% utilization
-    Transmission 2: 63 bits used / 64 bits = 98% utilization
-    Transmission 3: 13 bits used / 64 bits = 20% utilization
-
-    Overall: 181 bits used / 256 bits = 71% average utilization
-
-This is excellent considering parameters have varying widths and cannot be split across transmissions.
+Since the parameters form one gapless stream, only the end of the last word is unused. Example: 2x2 clusters with ``BRANCHES=2``, ``STRIDE_ENABLED=1``, ``BUFFER_WIDTH_IACT=17``, ``BUFFER_WIDTH_PSUM=19`` and ``BUFFER_WIDTH_WGHT=19`` need 20 words with 64-bit DMA and 39 words with 32-bit DMA.
 
 Timing Analysis
 ~~~~~~~~~~~~~~~
@@ -638,32 +583,7 @@ Design Considerations
 Parameter Ordering
 ~~~~~~~~~~~~~~~~~~
 
-The order of parameters in regmap.yaml affects packing efficiency:
-
-**Good Practice**: Group related parameters together
-
-.. code-block:: yaml
-
-    # Good: Related parameters grouped
-    registers:
-      # Stride parameters (6 bits total)
-      - {name: stride_x_reg, width: 3}
-      - {name: stride_y_reg, width: 3}
-
-      # Skip flags (3 bits total)
-      - {name: skipIact_reg, width: 1}
-      - {name: skipWght_reg, width: 1}
-      - {name: skipPsum_reg, width: 1}
-
-**Bad Practice**: Mixing large and small parameters
-
-.. code-block:: yaml
-
-    # Bad: Inefficient packing
-    registers:
-      - {name: large_param, width: 61}      # Uses almost all of trans 0
-      - {name: tiny_flag, width: 1}         # Only 3 bits left in trans 0
-      - {name: medium_param, width: 8}      # Forced to trans 1 (wastes trans 0 bits)
+The order of the parameters in regmap.yaml does not change the number of DMA words. Group related parameters together to keep the file readable.
 
 Parameter Width Selection
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -705,21 +625,9 @@ Limitations and Trade-offs
 Current Limitations
 ~~~~~~~~~~~~~~~~~~~
 
-1. **No parameter spanning**: Parameters cannot split across transmission boundaries
+1. **Fixed transmission count**: Determined at generation time, not runtime
 
-   .. code-block:: text
-
-       ✗ NOT ALLOWED:
-       Trans 0: [...........................] [param_start]
-       Trans 1: [param_end] [...........................]
-
-   This wastes some bits but simplifies hardware extraction.
-
-2. **Fixed transmission count**: Determined at generation time, not runtime
-
-3. **No compression**: Unused bits in transmissions are wasted (zero-padded)
-
-4. **Sequential packing**: Parameters must be packed in YAML order
+2. **Sequential packing**: Parameters are packed in YAML order
 
 Design Trade-offs
 ~~~~~~~~~~~~~~~~~
@@ -731,29 +639,20 @@ Design Trade-offs
    * - Decision
      - Benefit
      - Cost
-   * - No parameter spanning
-     - Simple hardware extraction
-     - ~10% bit wastage
+   * - Parameters may span words
+     - Fewest possible DMA words
+     - Values in a word dump are harder to read
    * - Fixed packing order
      - Deterministic layout
      - Less packing optimization
-   * - No compression
-     - Zero hardware overhead
-     - Unused bits wasted
-   * - 64-bit words
-     - Standard bus width
-     - May not fit all params perfectly
-
 Future Enhancements
 -------------------
 
 Potential improvements:
 
-1. **Automatic optimization**: Reorder parameters for best packing
-2. **Compression**: Huffman coding for frequently-zero parameters
-3. **Delta encoding**: Only send changed parameters between layers
-4. **Variable word size**: Allow 32-bit or 128-bit transmissions
-5. **Runtime configuration**: Reconfigurable packing based on layer types
+1. **Compression**: Huffman coding for frequently-zero parameters
+2. **Delta encoding**: Only send changed parameters between layers
+3. **Runtime configuration**: Reconfigurable packing based on layer types
 
 See Also
 --------
@@ -761,5 +660,5 @@ See Also
 - :ref:`software_integration` - Software architecture overview
 - :ref:`architecture` - Overall hardware architecture
 - Generator source: ``src/open_eye/generator.py``
-- Example YAML: ``hdl/config/regmap.yaml``
+- Register list: ``test/cocotb_fpga/regmap.yaml``
 - Pack/unpack code: ``src/open_eye/regmap_pack.py``

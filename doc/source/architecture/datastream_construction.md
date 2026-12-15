@@ -72,10 +72,12 @@ words arrive in the order of the main FSM states:
 
 1. **Configuration words** (`GET_PARAMETERS`): the register words produced
    by `regmap_pack.pack_registers()`. `regmap.yaml` is the single source of
-   truth for this layout; the generator assigns each register a
-   transmission index and bit position (first-fit into 64-bit words) and
-   emits the identical layout to hardware (`dma_storage.v`) and software
-   (`regmap_pack.py`). The current map needs six words and includes among
+   truth for this layout; the generator packs all registers without gaps
+   into one bit stream, cuts it into DMA words (a register may span two
+   words) and emits the identical layout to hardware (`dma_storage.v`) and
+   software (`regmap_pack.py`). Registers of features that the hardware
+   configuration does not have are not sent (`enable` in `regmap.yaml`).
+   The number of words depends on the configuration. The map includes among
    others `stride_x/y`, `kernel_size_x/y`, `iact_size_x/y`, `filters`,
    `fully_connected_layer`, `pooling_mode` and `gemm_mode` (the dataflow
    select bit added for the output-stationary mode).
