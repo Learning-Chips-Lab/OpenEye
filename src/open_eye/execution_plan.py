@@ -141,6 +141,40 @@ def build_edge_to_slot_map(rel_layers):
     return edge_to_slot
 
 
+def build_layer_parameters(model, params, rel_layers):
+    """Compute the LayerParameters of all layers, last layer first.
+
+    Normally a layer gets its activations from the previous one on the chip. If the results or
+    the activations do not fit there, the previous layer sends its results to the host
+    (rel_layers["Host_Output"]), which returns them with the stream of the next layer.
+    """
+    host_output = rel_layers["Host_Output"] = set()
+    while True:
+        layer_parameters = {}
+        for layer_number, layer in reversed(list(enumerate(model))):
+            lpar = lp.LayerParameters(layer_parameters, layer, params, rel_layers, layer_number)
+            layer_parameters[lpar.layer_name] = lpar
+
+        new = {name for name, lpar in layer_parameters.items() if lpar.needs_host_output}
+        for name, lpar in layer_parameters.items():
+            if lpar.needs_host_input:
+                new.update(rel_layers["Previous_Layer"][name])
+        if not new:
+            return layer_parameters
+        for name in sorted(new):
+            consumers = rel_layers["Next_Layer"][name]
+            if not any(kind in name for kind in ("conv", "dense")) or len(consumers) != 1 or (
+                rel_layers["Previous_Layer"][consumers[0]] != [name]
+                or not any(kind in consumers[0] for kind in ("conv", "dense", "pooling"))
+            ):
+                raise ValueError(
+                    f"The results of layer '{name}' do not fit into the on-chip buffers for {consumers}. Sending them "
+                    "through the host is only supported for conv and dense layers with one conv, dense or pooling successor."
+                )
+            logger.info("Results of layer '%s' for '%s' go through the host.", name, consumers[0])
+        host_output |= new
+
+
 def load_benchmark_model(
     layer_mode,
     filters,
@@ -354,12 +388,7 @@ def precompute_model_artifacts(
         gtu.delete_files_in_directory(abs_demo_dir)
 
     # 1. Reverse topological pass: propagate downstream channel requirements upstream
-    layer_parameters = {}
-    for layer_number, layer in reversed(list(enumerate(model))):
-        temp_params = lp.LayerParameters(
-            layer_parameters, layer, openeye_parameter, rel_layers, layer_number
-        )
-        layer_parameters[temp_params.layer_name] = temp_params
+    layer_parameters = build_layer_parameters(model, openeye_parameter, rel_layers)
 
     _log_layer_summaries(layer_parameters)
 

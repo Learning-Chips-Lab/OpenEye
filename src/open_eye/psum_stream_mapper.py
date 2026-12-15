@@ -116,7 +116,8 @@ class PsumStreamMapper(object):
             if filters <= 0 or block_length <= 0 or total_repetitions <= 0:
                 return []
 
-            raw_biases = np.asarray(self.dram_bias, dtype=np.int64).ravel()[:filters]
+            first, count = getattr(self.layer_params, "output_filters", None) or (0, filters)
+            raw_biases = np.asarray(self.dram_bias, dtype=np.int64).ravel()[:filters][first : first + count]
             # Unused filters of the last filter set occupy psum addresses too; their bias is 0.
             raw_biases = np.pad(raw_biases, (0, int(self.layer_params.filter_slots) - len(raw_biases)))
             kernels = int(self.layer_params.different_kernels_per_calculation)
@@ -380,6 +381,11 @@ class DensePsumStreamMapper(PsumStreamMapper):
             return []
 
         raw_biases = np.asarray(self.dram_bias, dtype=np.int64).ravel()
+        if getattr(self.layer_params, "output_filters", None):
+            # A tile with its own read-out only needs the biases of its filters.
+            first, count = self.layer_params.output_filters
+            raw_biases = raw_biases[first : first + count]
+            repetitions = int(self.layer_params.filter_sets[1])
         num_biases = raw_biases.size
 
         if bitwidth <= 64:

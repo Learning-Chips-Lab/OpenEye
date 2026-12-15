@@ -1835,7 +1835,7 @@ end
                 fsm_current_state   <= GET_WGHT;
                 wght_buffer_wr_addr <= ~0;
               end
-              if (pooling) begin
+              if (pooling & skipIact_reg) begin
                 ready_dma_o       <= 0;
                 fsm_current_state <= GET_QUANTIZE;
               end
@@ -2047,6 +2047,7 @@ end
             ready_dma_o <= 0;
             for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
               iact_buffer_en_r[a] <= 1;
+              iact_buffer_addr_reg[a] <= 0;
             end
             pooling_buffer_enable <= 1;
           end
@@ -2260,6 +2261,7 @@ end
               fsm_current_state             <= RECEIVE_PSUMS_TO_IACT;
               iact_to_psum_start_shifting   <= 0;
               iact_to_psum_start_shifting_q <= 0;
+              psum_to_iact_offset           <= 0;
               select_ram_offset             <= 0;
               select_ram_counter            <= 0;
               if (iact_channels_per_pe_next_layer == 4) begin

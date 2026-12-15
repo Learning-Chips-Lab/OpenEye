@@ -74,6 +74,10 @@ class LayerParameters:
         self.filter_sets = None  # (first filter set, sets) of this transmission, None for a whole layer
         self.psum_addr_start = 0  # first psum buffer address of this transmission
         self.psum_addr_skip = 0  # psum addresses of other transmissions after each run through the filter sets
+        self.output_to_host = layer.name in rel_layers.get("Host_Output", ())  # although there is a next layer
+        self.needs_host_output = False  # the results do not fit on the chip, see execution_plan.build_layer_parameters
+        self.needs_host_input = False  # the activations do not fit into the iact buffer
+        self.output_filters = None  # (first filter, filters) sent by this tile, None: all or no output per tile
         self.quantize_output = 0  # 1: the layer output is sent to the host quantized (8 bit) instead of as psums
         self.quant_filter_cycles = 0  # psum read cycles per filter pair during quantization, 0: one factor for all
         self.psum_buffer_rows = 0  # output rows held by the psum buffer (whole layer, also for a tile)
@@ -538,7 +542,8 @@ class LayerParameters:
 
     def _wants_quantized_output(self, params):
         """Whether this layer sends its results to the host and does that quantized."""
-        if not (params.SERIAL and params.QUANTIZE_OUTPUT) or self.rel_layers["Next_Layer"][self.layer_name]:
+        has_next = bool(self.rel_layers["Next_Layer"][self.layer_name])
+        if not params.SERIAL or not (self.output_to_host if has_next else params.QUANTIZE_OUTPUT):
             return False
         if max(self.strideX, self.strideY) > 1:
             raise ValueError("QUANTIZE_OUTPUT is not supported for strides > 1 yet.")
@@ -550,7 +555,7 @@ class LayerParameters:
         The PAGU reads one filter pair after the other, so the factor changes after
         quant_filter_cycles cycles. The results have the layout of the iact buffer.
         """
-        to_next_layer = bool(self.rel_layers["Next_Layer"][self.layer_name])
+        to_next_layer = bool(self.rel_layers["Next_Layer"][self.layer_name]) and not self.output_to_host
         self.quantize_output = int(self._wants_quantized_output(params))
         if not (to_next_layer or self.quantize_output):
             return
@@ -579,8 +584,13 @@ class LayerParameters:
     def choose_iact_location(self):
         """Configure activation storage and data flow flags based on layer position."""
         self.send_values_out = 1 if len(self.rel_layers["Next_Layer"][self.layer_name]) == 0 else 0
-        if self.rel_layers["Previous_Layer"][self.layer_name] != ["input_layer"]:
-            self.skipIact = 1
+        self.skipIact = int(not self._input_from_host())
+
+    def _input_from_host(self):
+        """Whether the activations come from the host: first layer or the previous layer sends its results there."""
+        prev_layers = self.rel_layers["Previous_Layer"][self.layer_name]
+        host_output = self.rel_layers.get("Host_Output", ())
+        return prev_layers == ["input_layer"] or (bool(prev_layers) and all(p in host_output for p in prev_layers))
 
     def _compute_dynamic_shift(self, num_accumulations: int, base_shift: int = 7, safety_exp: float = 0.25) -> int:
         """Compute a safe right-shift factor based on the number of MAC accumulations.
@@ -747,7 +757,6 @@ class LayerParameters:
     def get_pagu_values(self, params):
         """Configure Programmable Address Generation Unit (PAGU) limits and increments."""
         is_depthwise = "depthwise" in self.layer_name
-        channel_group = 4 if is_depthwise and not self._wants_quantized_output(params) else 2
 
         # === IACT Read PAGU ===
         self.iact_read_limit_0 = (self.channel_div_trans * self.needed_Iact_writes) - 1
@@ -792,7 +801,11 @@ class LayerParameters:
             * self.used_Y_cluster
         )
 
-        # === PSUM PAGU ===
+        self._set_psum_pagu(params)
+
+    def _set_psum_pagu(self, params):
+        """Read order of the psum buffer for conv layers (see _set_quantized_readout)."""
+        channel_group = 4 if "depthwise" in self.layer_name and not self._wants_quantized_output(params) else 2
         max_channels = min(self.different_kernels_per_calculation, channel_group)
         self.psum_pagu_cs_limit[0] = max_channels - 1
         self.psum_pagu_cs_limit[1] = math.ceil(channel_group / max_channels) - 1
@@ -1117,26 +1130,26 @@ class LayerParameters:
         and the RAM of each iact_stream_constructor. The latter also stores the zero
         padding rows that the hardware adds in the first tile.
         """
-        depth = 1 << (params.BUFFER_WIDTH_IACT - math.ceil(math.log2(params.BRANCHES)))
-        values = depth * params.IACT_RAM_CELLS * (params.IACT_RAM_CELLS_WORD_BITWIDTH // params.IACT_Bitwidth)
-        rows = values // (self.iact_size_x * self.padded_channels)
+        rows = params.iact_buffer_values() // (self.iact_size_x * self.padded_channels)
         # ADDRWIDTH of iact_stream_constructor; iact_buffer_words_per_write has the same width
         words = (1 << (params.BUFFER_WIDTH_IACT + 5 - math.ceil(math.log2(params.Clusters)))) - 1
         constructor_rows = words // (self.iact_repetitions_per_write * self.diff_iact_layer)
         return min(rows, constructor_rows - 2 * self.padding_y), min(rows, constructor_rows)
 
-    def _split_rows(self, params):
+    def _split_rows(self, params, max_rows=None, needs=None):
         """Split the layer along y if its activations do not fit into the buffers.
+
+        max_rows additionally limits the output rows of a tile, needs is the reason for that.
 
         Returns the (first output row, rows) of every tile, or None if no split is needed.
         """
         first_capacity, capacity = self._iact_rows_in_buffers(params)
-        if self.iact_size_y <= first_capacity:
+        if self.iact_size_y <= first_capacity and max_rows is None:
             return None
-        needs = f"Layer '{self.layer_name}' has {self.iact_size_y} input rows, but only {first_capacity} fit into the iact memories"
+        needs = needs or f"Layer '{self.layer_name}' has {self.iact_size_y} input rows, but only {first_capacity} fit into the iact memories"
         if self.skipIact:
-            # The previous layer writes the whole input into the buffer, nothing is streamed.
-            logger.warning("%s; tiling only works for layers that get their activations from the host.", needs)
+            # The previous layer writes the whole input into the buffer. Tiles need them from the host.
+            self.needs_host_input = True
             return None
         if self.strideY != 1 or self.kernel_size[1] % 2 == 0:
             raise ValueError(f"{needs}; tiling supports only stride 1 and odd kernels.")
@@ -1148,6 +1161,7 @@ class LayerParameters:
         row = 0
         while row < self.psum_size_y:
             rows = min(capacity - overlap if row else first_capacity - self.padding_y, self.psum_size_y - row)
+            rows = min(rows, max_rows or rows)
             shapes.append((row, rows))
             row += rows
         logger.info("%s: split into %d tiles, (first output row, rows) = %s", needs, len(shapes), shapes)
@@ -1179,30 +1193,65 @@ class LayerParameters:
         logger.info("%s: split into %d parts, (first filter set, sets) = %s", needs, len(parts), parts)
         return parts
 
+    def _exceeds_chip(self, params, psum_words):
+        """Whether the results of a layer do not fit into the psum buffer or, for the next layer, the iact buffer."""
+        if psum_words > 1 << params.BUFFER_WIDTH_PSUM:
+            return True
+        size = 1 if self.fully_connected else self.psum_size_x * self.psum_size_y
+        # The packer may write one more RAM row of zeros behind the results.
+        row = params.IACT_RAM_CELLS * params.IACT_RAM_CELLS_WORD_BITWIDTH // params.IACT_Bitwidth
+        return bool(self.next_layers) and 2 * math.ceil(self.filters / 2) * size + row > params.iact_buffer_values()
+
     def _split_into_tiles(self, params, make_row_tile=None):
-        """Split the layer into several transmissions if the iact or the weight buffer is too small.
+        """Split the layer into several transmissions if the iact, weight or psum buffer is too small.
 
         Every transmission computes some output rows (tile) of some filter sets. It only
         sends the activations and weights that are not in the buffers yet (skipIact,
-        skipWght), the first one also sends all biases. The results of all transmissions
-        stay in the psum buffer (store_in_psum), in the same order as without tiling,
-        and are read out once, after the last one.
+        skipWght). There are two ways for the results:
+
+        - To the host (last layer, or a layer in rel_layers["Host_Output"]): every tile is
+          independent. It brings its own biases and sends its results with last_data_o at the
+          end. The host puts them together (host_output.py).
+        - To the next layer: the results of all tiles stay in the psum buffer (store_in_psum),
+          in the same order as without tiling, and are written to the iact buffer once, after
+          the last tile. If they do not fit, needs_host_output is set.
         """
-        if not params.SERIAL:
+        if not params.SERIAL or "depthwise" in self.layer_name or self.gemm_mode:
+            if params.SERIAL:
+                self._split_filter_sets(params, 1)  # raises if the weights do not fit
             return
         total_sets = self.needed_psum_transmissions if self.fully_connected else self.needed_wght_cycles
+        rows = 1 if self.fully_connected else self.psum_size_y
+        # Psum buffer addresses of one output row of one filter set
+        row_words = self.used_psum_per_PE * (1 if self.fully_connected else self.iact_x_line_repetitions)
+        to_host = self.output_to_host or not self.next_layers
+        if not to_host and self._exceeds_chip(params, rows * total_sets * row_words):
+            self.needs_host_output = True
+            return
+
         row_shapes = self._split_rows(params) if make_row_tile else None
         parts = self._split_filter_sets(params, total_sets)
-        if row_shapes is None and parts is None:
+        if to_host:
+            # The psum buffer holds one tile. Fewer filter sets per tile cost nothing, fewer rows
+            # mean that weights or activations are sent repeatedly.
+            capacity = (1 << params.BUFFER_WIDTH_PSUM) // row_words
+            tile_rows = max(r for _, r in row_shapes) if row_shapes else rows
+            sets = parts[0][1] if parts else total_sets
+            if tile_rows * sets > capacity:
+                needs = (
+                    f"Layer '{self.layer_name}' needs {tile_rows * sets * row_words} psum addresses, "
+                    f"but there are only {1 << params.BUFFER_WIDTH_PSUM}"
+                )
+                if capacity == 0:
+                    raise ValueError(f"{needs}; already one output row needs {row_words}. Increase BUFFER_WIDTH_PSUM.")
+                if tile_rows > capacity:
+                    row_shapes = self._split_rows(params, max_rows=capacity, needs=needs)
+                    tile_rows = capacity
+                sets = min(sets, capacity // tile_rows)
+                parts = [(first, min(sets, total_sets - first)) for first in range(0, total_sets, sets)]
+                logger.info("%s: %d parts, (first filter set, sets) = %s", needs, len(parts), parts)
+        if row_shapes is None and (parts is None or len(parts) == 1):
             return
-        # Psum addresses: output row > x block > filter set > psum of a PE
-        passes = self.needed_refreshes_mx[0][0] // (self.needed_wght_transmissions // total_sets)
-        psum_words = passes * self.used_psum_per_PE
-        if psum_words > 1 << params.BUFFER_WIDTH_PSUM:
-            raise ValueError(
-                f"Layer '{self.layer_name}' needs {psum_words} psum buffer addresses, "
-                f"BUFFER_WIDTH_PSUM={params.BUFFER_WIDTH_PSUM} is too small."
-            )
 
         if row_shapes is None:
             row_tiles = [copy.copy(self)]
@@ -1221,41 +1270,84 @@ class LayerParameters:
         self.tiles = []
         for index, (row, part) in enumerate(order):
             tile = copy.copy(row_tiles[row])
-            # The psum buffer holds the whole layer, so bias loading and read-out do not change.
-            for name in (
-                "psum_buffer_rows",
-                "trans_cycles_psum",
-                "fsm_psum_limit",
-                "output_cycles",
-                "psum_output_words",
-                "quant_filter_cycles",
-                "psum_pagu_cs_limit",
-                "psum_pagu_cs_inc",
-                "psum_pagu_loop_limit",
-                "psum_pagu_addr_inc",
-            ):
-                setattr(tile, name, getattr(self, name))
             first_set, sets = parts[part]
             tile.filter_sets = parts[part]
             tile.needed_cycles = tile.needed_cycles * sets // total_sets
             tile.needed_refreshes_mx = [[r * sets // total_sets for r in tile.needed_refreshes_mx[0]]]
-            tile.psum_addr_start = first_set * self.used_psum_per_PE
             if not self.fully_connected:
                 tile.needed_wght_cycles = sets
                 tile.iact_read_limit_2 = sets - 1
-                tile.psum_addr_start += tile.tile[0] * (psum_words // self.output_shape[2])
-                tile.psum_addr_skip = (total_sets - sets) * self.used_psum_per_PE
             tile.skipIact = int(self.skipIact or (index > 0 and order[index - 1][0] == row))
             tile.skipWght = int(index > 0 and order[index - 1][1] == part)
-            tile.skipPsum = int(index > 0)
+            if to_host:
+                tile._set_tile_readout(params, total_sets)
+            else:
+                # The psum buffer holds the whole layer, so bias loading and read-out do not change.
+                for name in (
+                    "psum_buffer_rows",
+                    "trans_cycles_psum",
+                    "fsm_psum_limit",
+                    "output_cycles",
+                    "psum_output_words",
+                    "quant_filter_cycles",
+                    "psum_pagu_cs_limit",
+                    "psum_pagu_cs_inc",
+                    "psum_pagu_loop_limit",
+                    "psum_pagu_addr_inc",
+                ):
+                    setattr(tile, name, getattr(self, name))
+                # Psum addresses: output row > x block > filter set > psum of a PE
+                tile.psum_addr_start = first_set * self.used_psum_per_PE
+                if not self.fully_connected:
+                    tile.psum_addr_start += tile.tile[0] * total_sets * row_words
+                    tile.psum_addr_skip = (total_sets - sets) * self.used_psum_per_PE
+                tile.skipPsum = int(index > 0)
+                tile.store_in_psum = int(index < len(order) - 1)
             if index < len(order) - 1:
-                tile.send_values_out = 0
-                tile.quantize_output = 0
-                tile.store_in_psum = 1
+                tile.send_values_out = tile.send_values_out if to_host else 0
                 # The buffer half switches to the output half after a pass; the next tile needs the input half.
                 tile.choose_iact_storage_output = tile.choose_iact_storage_input
             self.tiles.append(tile)
         self.needed_total_transmissions = len(self.tiles)
+
+    def _set_tile_readout(self, params, total_sets):
+        """Bias loading and read-out of a tile that sends its own results to the host.
+
+        The tile uses the psum buffer like a layer that has only the filters and rows of the tile.
+        """
+        first_set, sets = self.filter_sets
+        if self.fully_connected:
+            set_size = self.used_psum_per_PE * params.Clusters_X
+        else:
+            set_size = self.used_psum_per_PE * self.different_kernels_per_calculation
+        first_filter = first_set * set_size
+        self.output_filters = (first_filter, min(sets * set_size, self.filters - first_filter))
+        self.filter_slots = sets * set_size
+
+        # Every tile starts with its first filter at factor 0.
+        amount = len(self.quantize)
+        used = min(self.output_filters[1], amount)
+        self.quantize = [self.quantize[(first_filter + f) % amount] for f in range(used)] + [[0, 0]] * (amount - used)
+        self.offset = [self.offset[(first_filter + f) % amount] for f in range(amount)]
+
+        layer_filters = self.filters
+        self.filters = self.output_filters[1]
+        if self.fully_connected:
+            self.output_cycles = sets
+            self.psum_output_words = sets * set_size
+        else:
+            rows = self.tile[1]
+            self.psum_buffer_rows = rows
+            self.output_cycles = rows * self.iact_x_line_repetitions / self.different_kernels_per_calculation
+            self.psum_output_words = int(
+                (self.output_cycles * self.filter_slots * params.Clusters * params.NUM_GLB_PSUM)
+                / math.ceil(params.DMA_BITWIDTH / 32)
+            )
+            for name in ("psum_pagu_cs_limit", "psum_pagu_cs_inc", "psum_pagu_loop_limit", "psum_pagu_addr_inc"):
+                setattr(self, name, [0] * 6)
+            self._set_psum_pagu(params)
+        self._set_quantized_readout(params)
+        self.filters = layer_filters
 
     def wght_transmissions(self):
         """Indices of the weight loads in this transmission: filter set outside, input channels inside."""
@@ -1304,8 +1396,7 @@ class LayerParameters:
         self.prev_layers = self.rel_layers["Previous_Layer"][self.layer_name]
         self.next_layers = next_layers
         self.send_values_out = 1 if len(next_layers) == 0 else 0
-        if self.prev_layers != ["input_layer"]:
-            self.skipIact = 1
+        self.skipIact = int(not self._input_from_host())
 
         self.input_shape = in_shape
         self.kernel_shape = layer.kernel.shape
@@ -1455,7 +1546,7 @@ class LayerParameters:
         self.pooling_mode = 0 if "max" in layer.name else 1
         self.input_shape = layer.input.shape
         self.output_shape = layer.output.shape
-        self.skipIact = 1
+        self.skipIact = int(not (self.rel_layers.get("Host_Output") and self._input_from_host()))
         self.skipWght = 1
         self.skipPsum = 1
         self.channels = self.input_shape[3]

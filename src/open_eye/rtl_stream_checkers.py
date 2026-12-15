@@ -74,6 +74,9 @@ async def _compare_stream_spatial(
     next_layers = rel_layers["Next_Layer"][layer_parameters.layer_name]
     dram_string = next_layers[0] if next_layers else "Output"
     target_fmap = dram.fmap[dram_string][0]
+    if layer_parameters.output_filters:
+        # A tile sends only its filters and rows.
+        target_fmap = target_fmap[layer_parameters.output_filters[0] :, :, layer_parameters.tile[0] :]
     f_bound, x_bound, y_bound = target_fmap.shape
     psum_bits = int(oep.DATA_PSUM_BITWIDTH)
     psum_mask = (1 << psum_bits) - 1
@@ -320,8 +323,20 @@ async def compare_quantized_output(dut, oep, layer_params, quantized_results):
     """Receive the quantized layer output until last_data_o and compare every word.
 
     OPENEYE_READY_PERCENT (default 100) is the probability that the host takes a word in a
-    cycle. A word that is not taken must stay unchanged. Returns True if all words match.
+    cycle. A word that is not taken must stay unchanged. layer_params may be a tile, which sends
+    only its filters and rows. Returns (all words match, received words).
     """
+    results = np.asarray(
+        [quantized_results[f] for f in range(len(quantized_results))]
+        if isinstance(quantized_results, dict) else quantized_results
+    )
+    if layer_params.output_filters:
+        first, count = layer_params.output_filters
+        results = results[first : first + count]
+        if layer_params.tile:
+            first, count = layer_params.tile
+            results = results[:, :, first : first + count]
+    quantized_results = results
     expected = quantized_output_words(oep, layer_params, quantized_results)
     ready_percent = int(os.environ.get("OPENEYE_READY_PERCENT") or 100)
     received = []
@@ -361,14 +376,14 @@ async def compare_quantized_output(dut, oep, layer_params, quantized_results):
     ]
     for i in wrong[:16]:
         logger.error("quantized output word %d: expected %s, got %s", i, expected[i], received[i])
-    values = np.concatenate([np.ravel(v) for v in (
-        quantized_results.values() if isinstance(quantized_results, dict) else quantized_results)])
+    values = results.ravel()
     logger.info(
         "Quantized output: %d of %d words received in %d cycles, %d wrong, %d of %d values saturated",
         len(received), len(expected), cycles + 1, len(wrong),
         int(np.isin(values, (-128, 127)).sum()), values.size,
     )
-    return not wrong and len(received) == len(expected)
+    words = [int("".join(bit if bit in "01" else "0" for bit in word), 2) for word in received]
+    return not wrong and len(received) == len(expected), words
 
 
 async def check_fc_activation_writes(dut, params, layer, activations):
@@ -422,7 +437,7 @@ async def compare_stream_Dense(
     per_column = math.ceil(layer_parameters.used_psum_per_PE)
     words_per_cycle = columns * per_column
     tile = (layer_repetition // layer_parameters.iact_transmissions_pe) % layer_parameters.psum_transmissions_pe
-    offset = tile * words_per_cycle
+    offset = layer_parameters.output_filters[0] if layer_parameters.output_filters else tile * words_per_cycle
     les.x = offset
     expected_words = words_per_cycle * layer_parameters.output_cycles
     assert layer_parameters.psum_output_words == expected_words, (

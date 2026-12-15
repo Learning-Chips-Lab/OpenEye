@@ -13,6 +13,7 @@ from cocotb.triggers import SimTimeoutError, with_timeout
 
 import open_eye.execution_plan as exec_plan
 import open_eye.generic_test_utils as gtu
+import open_eye.host_output as host_output
 import open_eye.layer_execution_state as les
 import open_eye.rtl_test_utils as rtl_test_utils
 import open_eye.stream_dicts as strdic
@@ -58,6 +59,7 @@ async def _execute_single_artifact(
     ptp,
     isolated_trial: bool,
     demo_dir: str = "demo",
+    host_results: dict | None = None,
 ):
     """Execute and verify a single LayerArtifact on the DUT."""
     lpar = art.lpar
@@ -88,6 +90,19 @@ async def _execute_single_artifact(
                 openeye_parameter,
                 branch_idx=art.iact_input_branch,
             )
+
+    streams = art.streams
+    packets = []  # DMA words of every transmission if the results go to the host
+    previous = rel_layers["Previous_Layer"].get(layer_name, [])
+    if host_results and previous and previous[0] in host_results:
+        # The host builds the stream from the results it received, not from the reference.
+        previous_lpar, results = host_results[previous[0]]
+        content = [dram.fmap[layer_name], dram.weights[layer_name], dram.bias[layer_name]]
+        streams = host_output.next_layer_streams(openeye_parameter, previous_lpar, lpar, results, content)
+        assert list(streams.values()) == [art.streams[i] for i in range(len(streams))], (
+            f"stream built from the received results differs from the reference (layer {layer_name})"
+        )
+        logger.info("Activations of %s taken from the received results of %s.", layer_name, previous[0])
 
     sent = {}  # last iact, wght and psum section sent for this layer
     finished_tiles = []  # PE references of the tiles whose results are already in the psum buffer
@@ -156,7 +171,7 @@ async def _execute_single_artifact(
                 rtl_test_utils.send_stream(
                     ptp,
                     dut,
-                    art.streams[layer_repetition],
+                    streams[layer_repetition],
                     openeye_parameter,
                     part,
                     layer_repetition,
@@ -166,7 +181,7 @@ async def _execute_single_artifact(
 
             if stream_storage_check_enabled() and openeye_parameter.SERIAL != 0:
                 pdict = strdic.stream_parallel_dict
-                stream = art.streams[layer_repetition]
+                stream = streams[layer_repetition]
                 # What a tile does not send (skip flags) must still be there from an earlier one.
                 for name in ("iact", "wght", "psum"):
                     if name not in sent or len(stream[pdict[name]]):
@@ -176,7 +191,7 @@ async def _execute_single_artifact(
                 ), f"iact stream not stored correctly in BUFFER_A (layer {layer_name})"
                 if not is_pooling:  # pooling has neither weights nor psums
                     result_groups = ()
-                    if is_tiled and layer_repetition > 0:
+                    if is_tiled and layer_repetition > 0 and part.output_filters is None:
                         # The finished tiles have replaced their biases by results.
                         if len(finished_tiles) == layer_repetition:
                             results_ok, result_groups = rtl_test_utils.compare_tile_results(
@@ -200,12 +215,14 @@ async def _execute_single_artifact(
                         ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
 
             if part.quantize_output:
-                assert await rtl_test_utils.compare_quantized_output(
-                    dut, openeye_parameter, lpar, art.quantized_results
-                ), f"quantized output is wrong (layer {layer_name})"
+                output_ok, words = await rtl_test_utils.compare_quantized_output(
+                    dut, openeye_parameter, part, art.quantized_results
+                )
+                assert output_ok, f"quantized output is wrong (layer {layer_name}, transmission {layer_repetition + 1})"
+                packets.append(words)
                 if fc_write_check is not None:
                     await fc_write_check
-            elif art.is_output_layer and (is_last or not is_tiled):
+            elif art.is_output_layer:
                 await cocotb.start_soon(rtl_test_utils.await_enable_signal(ptp, dut))
                 if fc_write_check is not None:
                     assert fc_write_check.done(), "FC activation RAM writes incomplete"
@@ -218,7 +235,7 @@ async def _execute_single_artifact(
                             dut,
                             layer_number,
                             layer_repetition,
-                            lpar,
+                            part,
                             openeye_parameter,
                             layer_es,
                             dram,
@@ -234,7 +251,7 @@ async def _execute_single_artifact(
                             dut,
                             layer_number,
                             layer_repetition,
-                            lpar,
+                            part,
                             openeye_parameter,
                             layer_es,
                             dram,
@@ -250,7 +267,7 @@ async def _execute_single_artifact(
                             dut,
                             layer_number,
                             layer_repetition,
-                            lpar,
+                            part,
                             openeye_parameter,
                             layer_es,
                             dram,
@@ -265,7 +282,7 @@ async def _execute_single_artifact(
                             dut,
                             layer_number,
                             layer_repetition,
-                            lpar,
+                            part,
                             openeye_parameter,
                             layer_es,
                             dram,
@@ -284,20 +301,21 @@ async def _execute_single_artifact(
                             out_buf[f],
                         )
 
-                dram_ok = tum.compare_dram_with_ref(
-                    lpar, art.ref_results, dram.fmap["Output"][0]
-                )
-                file_ok = True
-                if logging.DEBUG >= log_level:
-                    file_ok = gtu.check_results(
-                        openeye_parameter,
-                        os.path.join(demo_dir, f"layer_{l_type}", "dma_stream_ref.txt"),
-                        f"demo/layer_{l_type}/output.txt",
+                if is_last or not is_tiled:
+                    dram_ok = tum.compare_dram_with_ref(
+                        lpar, art.ref_results, dram.fmap["Output"][0]
                     )
-                assert dram_ok and file_ok, (
-                    f"result check failed: values {'ok' if dram_ok else 'differ'}, "
-                    f"reference file {'ok' if file_ok else 'differs'}"
-                )
+                    file_ok = True
+                    if logging.DEBUG >= log_level and not is_tiled:  # the reference file is untiled
+                        file_ok = gtu.check_results(
+                            openeye_parameter,
+                            os.path.join(demo_dir, f"layer_{l_type}", "dma_stream_ref.txt"),
+                            f"demo/layer_{l_type}/output.txt",
+                        )
+                    assert dram_ok and file_ok, (
+                        f"result check failed: values {'ok' if dram_ok else 'differ'}, "
+                        f"reference file {'ok' if file_ok else 'differs'}"
+                    )
             else:
                 await cocotb.start_soon(rtl_test_utils.await_ready_signal(ptp, dut))
                 time_printer.timestamp("Ready signal detected. Start new stream", logger)
@@ -310,12 +328,13 @@ async def _execute_single_artifact(
                 )
             if pe_psum_check is not None:
                 assert pe_psum_check.done(), f"PE psum check saw too few passes (layer {layer_name})"
-            if is_tiled and pe_reference is not None:
+            if is_tiled and part.output_filters is None and pe_reference is not None:
                 finished_tiles.append(pe_reference)
 
         if (
             ("input" not in layer_name)
             and not art.is_output_layer
+            and not lpar.output_to_host
             and (is_last or not is_tiled)
             and "flatten" not in layer_name
             and "concat" not in layer_name
@@ -338,6 +357,9 @@ async def _execute_single_artifact(
                     lpar,
                     slot_idx=target_slot,
                 )
+
+    if lpar.output_to_host and host_results is not None:
+        host_results[layer_name] = (lpar, host_output.assemble_layer(packets, openeye_parameter, lpar))
 
 
 async def run_rtl_simulation(dut, plan: exec_plan.ModelExecutionPlan, layer_es, ptp):
@@ -362,6 +384,7 @@ async def run_rtl_simulation(dut, plan: exec_plan.ModelExecutionPlan, layer_es, 
     cocotb.start_soon(helpers.monitor_fsm(dut, dut.fsm_current_state))
     helpers.start_debug_monitors(ptp, dut, openeye_parameter)
 
+    host_results = {}  # results that came back through the host, needed by the next layer
     for art in plan.artifacts:
         if target_idx is not None and art.layer_number != target_idx:
             continue
@@ -377,6 +400,7 @@ async def run_rtl_simulation(dut, plan: exec_plan.ModelExecutionPlan, layer_es, 
             ptp=ptp,
             isolated_trial=isolated_trials,
             demo_dir=plan.demo_dir,
+            host_results=host_results,
         )
 
     assert dut.rst_ni.value == 1, "rst_ni is not 1!"

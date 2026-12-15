@@ -33,6 +33,7 @@ Typical Usage:
     >>> params = OpenEyeParameters()
 """
 
+import math
 import os
 import open_eye.generic_test_utils as generic_test_utils
 
@@ -391,6 +392,12 @@ class OpenEyeParameters(object):
 
 
 
+
+
+    def iact_buffer_values(self):
+        """Number of activations in the part of the iact buffer that one branch can use."""
+        depth = 1 << (self.BUFFER_WIDTH_IACT - math.ceil(math.log2(self.BRANCHES)))
+        return depth * self.IACT_RAM_CELLS * (self.IACT_RAM_CELLS_WORD_BITWIDTH // self.IACT_Bitwidth)
 
 
 def get_oep(serial = False):

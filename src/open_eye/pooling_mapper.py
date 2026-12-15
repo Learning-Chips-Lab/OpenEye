@@ -29,9 +29,41 @@ import math
 import numpy as np
 import open_eye.stream_dicts as strdic
 from open_eye.generator import pack_registers
+from open_eye.iact_stream_mapper import buffer_words_to_dma_stream, pack_values_into_words
 from open_eye.layer_mapper import LayerMapper
 
 logger = logging.getLogger("cocotb")
+
+
+class PoolingIactStreamMapper:
+    """Activations of a pooling layer whose previous layer sends its results to the host.
+
+    The buffer gets the same content as from the previous layer on the chip: channel pair, y, x,
+    channel within the pair.
+    """
+
+    def __init__(self, params, layer_params, fmap):
+        """Store the parameters and the activations [channel][x][y]."""
+        self.params = params
+        self.layer_params = layer_params
+        self.fmap = np.asarray(fmap)
+
+    def get_iact_stream(self):
+        """DMA words for GET_IACT."""
+        params, layer_params = self.params, self.layer_params
+        channels = int(layer_params.channels)
+        fmap = self.fmap[:channels, : layer_params.iact_size_x, : layer_params.iact_size_y]
+        fmap = np.pad(fmap, ((0, channels % 2), (0, 0), (0, 0)))
+        values = fmap.reshape(-1, 2, *fmap.shape[1:]).transpose(0, 3, 2, 1).ravel()
+        if values.size > params.iact_buffer_values():
+            raise ValueError(
+                f"The {values.size} activations of layer '{layer_params.layer_name}' do not fit into the iact buffer; "
+                "tiling does not support pooling. Increase BUFFER_WIDTH_IACT."
+            )
+        layer_params.iact_cycles_one_word_all_ram = math.ceil(
+            params.IACT_RAM_CELLS * params.IACT_RAM_CELLS_WORD_BITWIDTH / params.DMA_BITWIDTH
+        )
+        return buffer_words_to_dma_stream(pack_values_into_words(values, params, layer_params), layer_params)
 
 
 class PoolingMapper(LayerMapper):
@@ -63,7 +95,10 @@ class PoolingMapper(LayerMapper):
             sparse_wghts (bool): Whether weights are sparse (not applicable for pooling)
 
         """
-        super().__init__(params, layer_params, layer_repetition, dram_layer_content)
+        super().__init__(
+            params, layer_params, layer_repetition, dram_layer_content,
+            PoolingIactStreamMapper(params, layer_params, dram_layer_content[0][0]),
+        )
 
     @staticmethod
     def _pack_router_values(flat_values, dma_bitwidth, router_bits):
@@ -224,8 +259,11 @@ class PoolingMapper(LayerMapper):
 
             # Append router configurations for all three data paths
             dma_storage.extend(self.write_router_iact(params, layer_params))
-            dma_storage.extend(self.write_router_wght(params, layer_params))
-            dma_storage.extend(self.write_router_psum(params, layer_params))
+            # The hardware expects these words only if there is more than one cluster column / row.
+            if params.Clusters_X > 1:
+                dma_storage.extend(self.write_router_wght(params, layer_params))
+            if params.Clusters_Y > 1:
+                dma_storage.extend(self.write_router_psum(params, layer_params))
             return dma_storage
 
         # === PARALLEL MODE: DIRECT PARAMETER ASSIGNMENT ===
