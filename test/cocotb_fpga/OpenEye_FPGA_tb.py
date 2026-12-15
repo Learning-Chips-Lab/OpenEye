@@ -32,6 +32,11 @@ def stream_storage_check_enabled():
     return os.environ.get("OPENEYE_CHECK_STREAM_STORAGE", "1") != "0"
 
 
+def pe_psum_check_enabled():
+    """Check every PE's partial sums when results_ready rises; OPENEYE_CHECK_PE_PSUMS=0 disables it."""
+    return os.environ.get("OPENEYE_CHECK_PE_PSUMS", "1") != "0"
+
+
 time_printer = time_stamper.time_stamper()
 _raw_log_level = os.getenv("LOGGER_LEVEL")
 log_level = int(_raw_log_level) if _raw_log_level else logging.INFO
@@ -54,6 +59,7 @@ async def _execute_single_artifact(
     layer_name = art.layer_name
     layer_number = art.layer_number
     l_type = str(lpar.layer_name)
+    is_pooling = "pooling" in l_type
 
     if isolated_trial and lpar.use_layer_on_hw:
         logger.info(
@@ -95,6 +101,17 @@ async def _execute_single_artifact(
                     )
                 )
 
+            pe_psum_check = None
+            if pe_psum_check_enabled() and not is_pooling:
+                pe_reference = rtl_test_utils.build_pe_psum_reference(
+                    openeye_parameter, lpar, layer_name, dram, art.ref_results
+                )
+                if pe_reference is not None:
+                    # A mismatch raises inside the task, which fails the test right away.
+                    pe_psum_check = cocotb.start_soon(
+                        rtl_test_utils.check_pe_psums(dut, openeye_parameter, pe_reference, layer_name)
+                    )
+
             await cocotb.start_soon(
                 rtl_test_utils.send_stream(
                     ptp,
@@ -113,15 +130,16 @@ async def _execute_single_artifact(
                 assert rtl_test_utils.compare_iact_stream_storage(
                     dut, stream[pdict["iact"]], openeye_parameter
                 ), f"iact stream not stored correctly in BUFFER_A (layer {layer_name})"
-                assert rtl_test_utils.compare_wght_stream_storage(
-                    dut, stream[pdict["wght"]], openeye_parameter
-                ), f"wght stream not stored correctly in wght_buffer (layer {layer_name})"
-                assert rtl_test_utils.compare_psum_stream_storage(
-                    dut,
-                    stream[pdict["psum"]],
-                    openeye_parameter,
-                    fully_connected=bool(getattr(lpar, "fully_connected", 0)),
-                ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
+                if not is_pooling:  # pooling has neither weights nor psums
+                    assert rtl_test_utils.compare_wght_stream_storage(
+                        dut, stream[pdict["wght"]], openeye_parameter
+                    ), f"wght stream not stored correctly in wght_buffer (layer {layer_name})"
+                    assert rtl_test_utils.compare_psum_stream_storage(
+                        dut,
+                        stream[pdict["psum"]],
+                        openeye_parameter,
+                        fully_connected=bool(getattr(lpar, "fully_connected", 0)),
+                    ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
 
             if art.is_output_layer:
                 await cocotb.start_soon(rtl_test_utils.await_enable_signal(ptp, dut))
@@ -219,6 +237,9 @@ async def _execute_single_artifact(
             else:
                 await cocotb.start_soon(rtl_test_utils.await_ready_signal(ptp, dut))
                 time_printer.timestamp("Ready signal detected. Start new stream", logger)
+
+            if pe_psum_check is not None:
+                assert pe_psum_check.done(), f"PE psum check saw too few passes (layer {layer_name})"
 
         if (
             ("input" not in layer_name)

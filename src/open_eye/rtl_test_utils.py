@@ -84,6 +84,7 @@ from open_eye.rtl_stimulus import (
     write_iact,
     write_wght,
 )
+from open_eye.rtl_pe_checkers import build_pe_psum_reference, check_pe_psums, compare_pe_psums
 from open_eye.rtl_stream_checkers import (
     _compare_stream_spatial,
     check_fc_activation_writes,

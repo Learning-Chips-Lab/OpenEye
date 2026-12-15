@@ -147,6 +147,14 @@ async def _compare_stream_spatial(
             layer_parameters.different_kernels_per_calculation * used_clusters_per_calc / 2
         )
         transmissions_per_cycle = (oep.Clusters_Y * oep.Clusters_X * oep.PEs_X) // 2
+        # All clusters are sent in order. With several kernels per pass each kernel
+        # owns reserved_clusters of them; clusters beyond the output width repeat
+        # x positions and are skipped.
+        kernels = int(layer_parameters.different_kernels_per_calculation)
+        split_kernels = (
+            kernels > 1 and layer_parameters.used_Y_cluster == 1 and "depthwise" not in layer_parameters.layer_name
+        )
+        words_per_kernel = layer_parameters.reserved_clusters * oep.PEs_X // words if split_kernels else 0
         current_cycle = 0
         read_data = 1
         chance = 100
@@ -167,7 +175,15 @@ async def _compare_stream_spatial(
                 if debug_enabled:
                     txt_file.write(format(dma_word, f"0{oep.DMA_BITWIDTH}b") + "\n")
 
-                if current_cycle < values_per_transmission:
+                if split_kernels:
+                    used_word = (
+                        current_cycle < kernels * words_per_kernel
+                        and (current_cycle % words_per_kernel) * words < x_wrap_limit
+                    )
+                else:
+                    used_word = current_cycle < values_per_transmission
+
+                if used_word:
                     for i in range(words):
                         if debug_enabled:
                             storage_file.write(f"f: {f} x: {x} y: {y}\n")

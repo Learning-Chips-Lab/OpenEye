@@ -461,6 +461,11 @@ def calculate_conv_serial(params, layer_params, calculated_results, file_dma_ref
     les.x_start = 0
     zero_word = gtu.to_twos_complement_string(0, params.DATA_PSUM_BITWIDTH)
     lines = []
+    split_kernels = (
+        layer_params.different_kernels_per_calculation > 1
+        and layer_params.used_Y_cluster == 1
+        and "depthwise" not in layer_params.layer_name
+    )
 
     for refresh in range(layer_params.needed_refreshes_mx[0][0] // layer_params.diff_iact_layer):
         les.y_start = (
@@ -474,11 +479,19 @@ def calculate_conv_serial(params, layer_params, calculated_results, file_dma_ref
         x_cor = les.x_start
         for _ in range(layer_params.used_psum_per_PE):
             kernel_counter = 0
+            first_filt = filt
             x_cor = les.x_start
             y_cor = les.y_start
             for cl_y in range(params.Clusters_Y):
-                for _ in range(params.Clusters_X):
-                    if x_cor >= layer_params.psum_size_x + layer_params.add_up:
+                for cl_x in range(params.Clusters_X):
+                    if split_kernels:
+                        # Each kernel owns reserved_clusters clusters; the ones beyond
+                        # the output width repeat the x positions.
+                        kernel, position = divmod(cl_y * params.Clusters_X + cl_x, layer_params.reserved_clusters)
+                        filt = first_filt + kernel
+                        kernel_counter = kernel
+                        x_cor = les.x_start + position * params.PEs_X % (layer_params.psum_size_x + layer_params.add_up)
+                    elif x_cor >= layer_params.psum_size_x + layer_params.add_up:
                         if kernel_counter < layer_params.different_kernels_per_calculation - 1:
                             kernel_counter += 1
                             x_cor = les.x_start
@@ -503,7 +516,10 @@ def calculate_conv_serial(params, layer_params, calculated_results, file_dma_ref
                             else:
                                 temp_string = zero_word + temp_string
                         lines.append(temp_string.zfill(params.DMA_BITWIDTH))
-            filt += 1
+            if split_kernels:
+                filt = first_filt + layer_params.different_kernels_per_calculation
+            else:
+                filt += 1
 
         if filt >= layer_params.filters:
             if x_cor >= layer_params.psum_size_x + layer_params.psum_add_up:

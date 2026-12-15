@@ -116,6 +116,10 @@ class PsumStreamMapper(object):
                 return []
 
             raw_biases = np.asarray(self.dram_bias, dtype=np.int64).ravel()[:filters]
+            kernels = int(self.layer_params.different_kernels_per_calculation)
+            if kernels > 1 and "depthwise" not in self.layer_params.layer_name:
+                raw_biases = self._biases_per_cluster(raw_biases, kernels)
+                block_length = int(self.params.NUM_GLB_PSUM) // words_per_transmission
             total_bits = bitwidth * words_per_transmission
 
             if total_bits <= 64:
@@ -146,6 +150,24 @@ class PsumStreamMapper(object):
             ]
             for cl_x in range(self.params.Clusters_X)
         ]
+
+    def _biases_per_cluster(self, biases, kernels):
+        """Return the bias of every cluster for each group of kernels computed in parallel.
+
+        Each kernel owns reserved_clusters clusters, unused clusters get 0. GET_BIAS
+        shifts a group in from the bottom, so the last cluster is sent first.
+        """
+        rows_per_package = int(self.layer_params.used_Y_cluster)
+        reserved = int(self.layer_params.reserved_clusters)
+        clusters_x = int(self.params.Clusters_X)
+        order = []
+        for cluster in reversed(range(int(self.params.Clusters))):
+            package = cluster // clusters_x // rows_per_package * clusters_x + cluster % clusters_x
+            order.append(min(package // reserved, kernels))
+        groups = math.ceil(len(biases) / kernels)
+        padded = np.zeros((groups, kernels + 1), dtype=np.int64)  # last column: unused clusters
+        padded[:, :kernels].flat[: len(biases)] = biases
+        return padded[:, order].ravel()
 
     def write_psum_data_glb(self, cl_x, cl_y, router):
         """Generate partial sum data for a specific cluster and router.

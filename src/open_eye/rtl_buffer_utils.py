@@ -363,7 +363,8 @@ def compare_psum_stream_storage(dut, psum_words, oep, fully_connected=False):
     num_glb = int(oep.NUM_GLB_PSUM)
     trans_bw = int(oep.DATA_PSUM_BITWIDTH)  # SERIAL: TRANS_BITWIDTH_PSUM = DATA_PSUM_BITWIDTH
     cell_bw = int(oep.DATA_PSUM_BITWIDTH) * (2 if num_glb > 1 else 1)
-    trans_mask = (1 << trans_bw) - 1
+    fc_word_bw = trans_bw * int(oep.PARALLEL_MACS)
+    fc_word_mask = (1 << fc_word_bw) - 1
     cell_mask = (1 << cell_bw) - 1
     bus_width = trans_bw * clusters * num_glb
     bus_mask = (1 << bus_width) - 1
@@ -399,11 +400,11 @@ def compare_psum_stream_storage(dut, psum_words, oep, fully_connected=False):
         for group in range(groups):
             bus = 0
             for slot in range(cols):
-                word = int(psum_words[group * cols + slot]) & trans_mask
+                word = int(psum_words[group * cols + slot]) & fc_word_mask
                 for cr in range(rows):
                     for g in range(glb_pairs):
                         bus |= word << (
-                            slot * trans_bw * num_glb + cr * cols * trans_bw * num_glb + g * trans_bw
+                            slot * trans_bw * num_glb + cr * cols * trans_bw * num_glb + g * fc_word_bw
                         )
             buses.append(bus & bus_mask)
     else:

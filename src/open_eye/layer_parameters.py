@@ -349,7 +349,16 @@ class LayerParameters:
         # === MASKING PHASE 1: Handle non-aligned output width ===
         self.needed_cluster_rows = math.ceil(self.psum_size_x / (clusters_x * pes_x))
         self.needed_clusters     = math.ceil(self.psum_size_x / pes_x)
-        self.reserved_clusters = self.needed_clusters + (self.needed_clusters % clusters_x)
+        if self.different_kernels_per_calculation > 1 and "depthwise" not in self.layer_name:
+            # Clusters per kernel computed in parallel: the hardware feeds whole cluster
+            # rows per kernel; narrow outputs let several kernels share one row.
+            # Weight, bias and psum read-out mapping rely on the same split.
+            self.reserved_clusters = min(
+                clusters_x * self.needed_cluster_rows,
+                params.Clusters // self.used_Y_cluster // self.different_kernels_per_calculation,
+            )
+        else:
+            self.reserved_clusters = self.needed_clusters + (self.needed_clusters % clusters_x)
         if clusters_y >= self.needed_cluster_rows :
             total_x_slots = self.needed_clusters * pes_x
             self.psum_add_up = (total_x_slots - (self.output_shape[1] % total_x_slots)) % total_x_slots
@@ -719,7 +728,7 @@ class LayerParameters:
         self.psum_pagu_cs_inc[2] = 0
         self.psum_pagu_cs_inc[3] = 1
         self.psum_pagu_cs_inc[4] = 0
-        self.psum_pagu_cs_inc[5] = max_channels * params.Clusters_X * math.ceil(self.needed_clusters/params.Clusters_X)
+        self.psum_pagu_cs_inc[5] = max_channels * self.reserved_clusters
 
         self.compact_and_pad_in_place(self.psum_pagu_cs_limit, self.psum_pagu_cs_inc)
 
