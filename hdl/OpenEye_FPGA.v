@@ -1886,7 +1886,7 @@ end
             if (fsm_cycle == trans_cycles_iact - 1) begin
               fsm_cycle          <= 0;
               wght_buffer_wr_addr <= ~0;
-              fsm_current_state  <= GET_WGHT;
+              fsm_current_state  <= !skipWght_reg ? GET_WGHT : skipPsum_reg ? GET_QUANTIZE : GET_BIAS;
               fsm_last_state     <= GET_IACT;
             end
           end else begin
@@ -2019,6 +2019,9 @@ end
           overhang_counter   <= overhang_discrepancy;
           ready_dma_o        <= 1;
           wght_buffer_en_w   <= 0;
+          // GET_BIAS and GET_WGHT do this too, but may be skipped.
+          wght_buffer_wr_addr <= 0;
+          for (a = 0; a < IACT_RAM_CELLS; a=a+1) iact_buffer_en_w[a] <= 0;
           if (pooling_mode == 0) begin
             for (a = 0; a < CHANNELS_PER_WORD; a = a + 1) begin
               pooling_buffer_new[a] <= -128;
@@ -2296,6 +2299,11 @@ end
         RECEIVE_PSUMS_TO_IACT: begin
           iact_to_psum_start_shifting_q <= iact_to_psum_start_shifting;
           psum_to_iact_offset_q         <= psum_to_iact_offset;
+          // Tiling: the results stay in the psum buffer, continue with the next transmission.
+          if (store_in_psum & (fsm_psum_current_state == WAIT_FOR_SENDING_RESULTS) & (fsm_psum_cycle == 2)) begin
+            fsm_current_state <= GET_PARAMETERS;
+            send_data_reg     <= 0;
+          end
           if (fsm_psum_current_state == WAIT_FOR_SENDING_RESULTS) begin
             choose_iact_buffer <= choose_iact_buffer_output;
           end

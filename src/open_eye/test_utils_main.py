@@ -99,6 +99,12 @@ def write_stream_layer_mp(params, layer_params, dram_layer_content, return_dict,
 
 def write_stream(params, layer_params, dram_layer_content, sparse_iacts, sparse_wghts):
     """Generate hardware streams for all repetitions of a layer."""
+    if getattr(layer_params, "tiles", None):
+        # One stream per tile; each tile is a complete pass of its own.
+        return {
+            rep: _build_layer_stream(params, tile, dram_layer_content, 0, sparse_iacts, sparse_wghts)
+            for rep, tile in enumerate(layer_params.tiles)
+        }
     return {
         rep: _build_layer_stream(params, layer_params, dram_layer_content, rep, sparse_iacts, sparse_wghts)
         for rep in range(layer_params.needed_total_transmissions)
@@ -136,7 +142,9 @@ def make_ref(params, layer_params, layer_name, dram, calculated_results):
         with gtu.open_or_create_file(ref_path) as file_dma_ref:
             for layer_repetition in range(layer_params.needed_total_transmissions):
                 if params.SERIAL:
-                    calculate_conv_serial(params, layer_params, calculated_results, file_dma_ref)
+                    # A tiled layer is read out once, after its last tile.
+                    if layer_repetition == 0 or not getattr(layer_params, "tiles", None):
+                        calculate_conv_serial(params, layer_params, calculated_results, file_dma_ref)
                     output_order.append([])
                 else:
                     coords = calculate_conv_parallel(

@@ -415,7 +415,7 @@ module psum_pipeline #(
             for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
               for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
                 for (g_psum = 0; g_psum < (NUM_GLB_PSUM+1)/2; g_psum = g_psum + 1) begin
-                  psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= 0;
+                  psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_buffer_addr_storage;
                 end
               end
             end
@@ -596,6 +596,8 @@ module psum_pipeline #(
 
         WAIT_FOR_SENDING_RESULTS: begin
           fsm_psum_cycle        <= fsm_psum_cycle + 1;
+          // Tiling: with store_in_psum the next transmission continues behind these results.
+          if (fsm_psum_cycle == 2) psum_buffer_addr_storage <= store_in_psum ? psum_buffer_addr_storage + {{6{1'd0}}, filters} : 0;
           fsm_psum_last_state   <= WAIT_FOR_SENDING_RESULTS;
           psum_select_cnt_0     <= 0;
           psum_select_cnt_1     <= 0;
@@ -898,7 +900,6 @@ module psum_pipeline #(
         fsm_psum_last_state         <= PSUM_SEND_RESULTS;
         fsm_psum_current_state      <= PSUM_IDLE;
         fsm_psum_cycle              <= 0;
-        psum_buffer_addr_storage    <= 0;
         storage_cycles              <= 0;
         psum_router_set_reg         <= 1;
         iact_channel_counter_reg    <= 0;

@@ -90,6 +90,7 @@ from open_eye.rtl_pe_checkers import (
     check_pe_psums,
     compare_pe_operands,
     compare_pe_psums,
+    compare_tile_results,
 )
 from open_eye.rtl_stream_checkers import (
     _compare_stream_spatial,

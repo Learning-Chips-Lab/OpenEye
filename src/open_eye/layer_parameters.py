@@ -29,6 +29,8 @@ Typical Usage:
 import math
 import logging
 
+import numpy as np
+
 logger = logging.getLogger("cocotb")
 
 
@@ -46,12 +48,14 @@ class LayerParameters:
         params: OpenEye hardware parameters (PE counts, memory sizes, cluster config, etc.)
         rel_layers (dict): Graph connectivity dictionary ("Previous_Layer", "Next_Layer")
         layer_number (int): Index of the layer in the model
+        tile (tuple): (first output row, number of output rows) if this object describes
+            one tile of a conv layer; None for the whole layer
 
     Raises:
         ValueError: If layer type is unsupported or kernel size exceeds hardware constraints
     """
 
-    def __init__(self, layer_parameters, layer, params, rel_layers, layer_number):
+    def __init__(self, layer_parameters, layer, params, rel_layers, layer_number, tile=None):
         # === Layer Identification ===
         self.use_layer_on_hw = True
         self.rel_layers = rel_layers
@@ -60,6 +64,12 @@ class LayerParameters:
         self.layer_number_in_model = layer_number
         self.layer_name = layer.name
         self.pooling_mode = 0
+
+        # === Tiling (conv layers whose activations do not fit into the iact buffer) ===
+        self.tile = tile  # (first output row, output rows) of this tile, None for a whole layer
+        self.tile_first_iact_row = 0  # first input row of the tile; negative rows are zero padding
+        self.tiles = []  # LayerParameters of every tile, one per transmission; empty if not tiled
+        self.psum_buffer_rows = 0  # output rows held by the psum buffer (whole layer, also for a tile)
 
         # === PE Allocation Parameters ===
         self.used_PEs_X = 1
@@ -805,6 +815,9 @@ class LayerParameters:
         # === Phase 1: Read layer configuration ===
         self.read_data_from_layer(layer)
         self.choose_iact_location()
+        self.psum_buffer_rows = self.iact_size_y
+        if self.tile is not None:
+            self._set_tile_shape()
 
         # === Phase 2: Calculate computation requirements ===
         self.calculate_total_computations()
@@ -946,6 +959,13 @@ class LayerParameters:
         self.iact_buffer_words_per_write = (
             self.iact_repetitions_per_write * ((self.iact_size_y + self.kernel_size[1]) - self.strideY) * self.diff_iact_layer
         )
+        if self.tile is not None:
+            # A tile may have no padding rows; the sweep in CONVERT_IACT covers exactly these rows.
+            self.iact_buffer_words_per_write = (
+                self.iact_repetitions_per_write
+                * (self.iact_size_y + 2 * self.padding_y - self.strideY + 1)
+                * self.diff_iact_layer
+            )
         if is_depthwise:
             self.iact_buffer_words_per_write *= params.NUM_GLB_IACT
 
@@ -970,7 +990,124 @@ class LayerParameters:
         self.calculate_needed_refreshes_mx(params)
         self.calculate_fpga_parameters(params)
         self.get_pagu_values(params)
+        if self.tile is None and not is_depthwise:
+            self._split_into_tiles(layer_parameters, layer, params)
         self.output_logger()
+
+    # === Tiling ===
+
+    def for_transmission(self, layer_repetition):
+        """Parameters of one transmission: the tile if the layer is tiled, else the layer itself."""
+        return self.tiles[layer_repetition] if self.tiles else self
+
+    def tile_fmap(self, fmap):
+        """Cut the input rows of this tile out of a [channel][x][y] feature map, zero padded."""
+        if self.tile is None:
+            return fmap
+        fmap = np.asarray(fmap)
+        first, rows = self.tile_first_iact_row, self.iact_size_y
+        start, stop = max(first, 0), min(first + rows, fmap.shape[2])
+        return np.pad(fmap[:, :, start:stop], ((0, 0), (0, 0), (start - first, first + rows - stop)))
+
+    def _set_tile_shape(self):
+        """Reduce the layer shape read from the model to the rows of this tile.
+
+        The hardware pads the top and the bottom of its input with the same number
+        of rows. Only the first tile uses that. The others get their overlapping
+        rows from the stream, including the zero rows below the image.
+        """
+        first_row, rows = self.tile
+        padding = self.padding_y
+        if first_row == 0:
+            self.iact_size_y = min(self.iact_size_y, rows + padding)
+        else:
+            self.tile_first_iact_row = first_row - padding
+            self.iact_size_y = rows + 2 * padding
+            self.padding_y = 0
+        self.psum_size_y = rows
+        self.input_shape = (*self.input_shape[:2], self.iact_size_y, self.input_shape[3])
+        self.output_shape = (*self.output_shape[:2], rows, self.output_shape[3])
+
+    def _iact_rows_in_buffers(self, params):
+        """Number of input rows a transmission can hold: (first tile or whole layer, other tiles).
+
+        Two memories limit it, and both scale with BUFFER_WIDTH_IACT: the iact buffer
+        and the RAM of each iact_stream_constructor. The latter also stores the zero
+        padding rows that the hardware adds in the first tile.
+        """
+        depth = 1 << (params.BUFFER_WIDTH_IACT - math.ceil(math.log2(params.BRANCHES)))
+        values = depth * params.IACT_RAM_CELLS * (params.IACT_RAM_CELLS_WORD_BITWIDTH // params.IACT_Bitwidth)
+        rows = values // (self.iact_size_x * self.padded_channels)
+        # ADDRWIDTH of iact_stream_constructor; iact_buffer_words_per_write has the same width
+        words = (1 << (params.BUFFER_WIDTH_IACT + 5 - math.ceil(math.log2(params.Clusters)))) - 1
+        constructor_rows = words // (self.iact_repetitions_per_write * self.diff_iact_layer)
+        return min(rows, constructor_rows - 2 * self.padding_y), min(rows, constructor_rows)
+
+    def _split_into_tiles(self, layer_parameters, layer, params):
+        """Split the layer along y if its activations do not fit into the buffers.
+
+        Every tile is one transmission. The first one also sends all weights and
+        biases; they stay in their buffers for the other tiles (skipWght, skipPsum).
+        The results of all tiles stay in the psum buffer (store_in_psum) and are
+        read out once, after the last tile.
+        """
+        if not params.SERIAL:
+            return
+        first_capacity, capacity = self._iact_rows_in_buffers(params)
+        if self.iact_size_y <= first_capacity:
+            return
+        needs = f"Layer '{self.layer_name}' has {self.iact_size_y} input rows, but only {first_capacity} fit into the iact memories"
+        if self.skipIact:
+            # The previous layer writes the whole input into the buffer, nothing is streamed.
+            logger.warning("%s; tiling only works for layers that get their activations from the host.", needs)
+            return
+        if self.strideY != 1 or self.kernel_size[1] % 2 == 0:
+            raise ValueError(f"{needs}; tiling supports only stride 1 and odd kernels.")
+        overlap = 2 * self.padding_y
+        if first_capacity <= self.padding_y or capacity <= overlap:
+            raise ValueError(f"{needs}; a tile needs at least {overlap + 1} rows. Increase BUFFER_WIDTH_IACT.")
+        psum_words = self.needed_cycles // self.diff_iact_layer * self.used_psum_per_PE
+        if psum_words > 1 << params.BUFFER_WIDTH_PSUM:
+            raise ValueError(
+                f"Layer '{self.layer_name}' needs {psum_words} psum buffer addresses, "
+                f"BUFFER_WIDTH_PSUM={params.BUFFER_WIDTH_PSUM} is too small."
+            )
+
+        shapes = []
+        row = 0
+        while row < self.psum_size_y:
+            rows = min(capacity - overlap if row else first_capacity - self.padding_y, self.psum_size_y - row)
+            shapes.append((row, rows))
+            row += rows
+        self.tiles = [
+            LayerParameters(layer_parameters, layer, params, self.rel_layers, self.layer_number_in_model, tile=shape)
+            for shape in shapes
+        ]
+        self.needed_total_transmissions = len(self.tiles)
+
+        for index, tile in enumerate(self.tiles):
+            # The psum buffer holds the whole layer, so bias loading and read-out do not change.
+            for name in (
+                "psum_buffer_rows",
+                "trans_cycles_psum",
+                "fsm_psum_limit",
+                "output_cycles",
+                "psum_output_words",
+                "psum_pagu_cs_limit",
+                "psum_pagu_cs_inc",
+                "psum_pagu_loop_limit",
+                "psum_pagu_addr_inc",
+            ):
+                setattr(tile, name, getattr(self, name))
+            tile.skipWght = tile.skipPsum = int(index > 0)
+            if index < len(self.tiles) - 1:
+                tile.send_values_out = 0
+                tile.store_in_psum = 1
+                # The buffer half switches to the output half after a pass; the next tile needs the input half.
+                tile.choose_iact_storage_output = tile.choose_iact_storage_input
+        logger.info(
+            "%s: split into %d tiles, (first output row, rows) = %s", needs, len(shapes), shapes
+        )
 
     def write_conv2d_layer(self, layer_parameters, layer, params):
         """Compute all configuration parameters for a standard Conv2D layer."""

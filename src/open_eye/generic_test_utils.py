@@ -173,7 +173,9 @@ def reset_nested_list(lst):
         return 0
 
 def create_stream_file(stream, layer_parameters, layer_repetition):
-    f_dump = open_or_create_file('demo/layer_' + str(layer_parameters.layer_name) + '/dma_stream_input.txt')
+    # Further transmissions (tiles) get a file of their own.
+    suffix = '' if layer_repetition == 0 else '_' + str(layer_repetition)
+    f_dump = open_or_create_file('demo/layer_' + str(layer_parameters.layer_name) + '/dma_stream_input' + suffix + '.txt')
     for v in stream[strdic.stream_parallel_dict["status"]]:
         f_dump.write(f'{v}\n')
     for v in stream[strdic.stream_parallel_dict["iact"]]:

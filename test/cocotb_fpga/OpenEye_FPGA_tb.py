@@ -89,11 +89,26 @@ async def _execute_single_artifact(
                 branch_idx=art.iact_input_branch,
             )
 
+    finished_tiles = []  # PE references of the tiles whose results are already in the psum buffer
     for layer_repetition in range(lpar.needed_total_transmissions):
+        # A tiled layer has its own parameters for every transmission.
+        part = lpar.for_transmission(layer_repetition)
+        is_tiled = part is not lpar
+        is_last = layer_repetition == lpar.needed_total_transmissions - 1
         if lpar.use_layer_on_hw:
             logger.info(
                 "Send stream No. %d with the name: %s", layer_number + 1, layer_name
             )
+            if is_tiled:
+                logger.info(
+                    "Tile %d of %d: output rows %d to %d, input rows %d to %d",
+                    layer_repetition + 1,
+                    lpar.needed_total_transmissions,
+                    part.tile[0],
+                    sum(part.tile) - 1,
+                    part.tile_first_iact_row,
+                    part.tile_first_iact_row + part.iact_size_y - 1,
+                )
             fc_write_check = None
             if (
                 os.environ.get("OPENEYE_CHECK_FC_WRITES")
@@ -112,13 +127,13 @@ async def _execute_single_artifact(
             pe_reference = None
             if check_operands or check_psums:
                 pe_reference = rtl_test_utils.build_pe_psum_reference(
-                    openeye_parameter, lpar, layer_name, dram, art.ref_results
+                    openeye_parameter, part, layer_name, dram, art.ref_results
                 )
             pe_operand_check = None
             if check_operands:
                 pe_operand_check = cocotb.start_soon(
                     rtl_test_utils.check_pe_operands(
-                        dut, openeye_parameter, lpar, pe_reference, layer_name, layer_repetition
+                        dut, openeye_parameter, part, pe_reference, layer_name, 0 if is_tiled else layer_repetition
                     )
                 )
             pe_psum_check = None
@@ -133,7 +148,7 @@ async def _execute_single_artifact(
                     dut,
                     art.streams[layer_repetition],
                     openeye_parameter,
-                    lpar,
+                    part,
                     layer_repetition,
                 )
             )
@@ -146,17 +161,33 @@ async def _execute_single_artifact(
                     dut, stream[pdict["iact"]], openeye_parameter
                 ), f"iact stream not stored correctly in BUFFER_A (layer {layer_name})"
                 if not is_pooling:  # pooling has neither weights nor psums
+                    first_psum_group = 0
+                    if is_tiled and layer_repetition > 0:
+                        # Weights and biases were sent with the first tile and must still be there,
+                        # except for the biases the finished tiles replaced by their results.
+                        stream = art.streams[0]
+                        if len(finished_tiles) == layer_repetition:
+                            results_ok, first_psum_group = rtl_test_utils.compare_tile_results(
+                                dut, openeye_parameter, finished_tiles, art.ref_results
+                            )
+                            assert results_ok, f"results of finished tiles are wrong in psum buffers (layer {layer_name})"
+                        else:
+                            first_psum_group = None
                     assert rtl_test_utils.compare_wght_stream_storage(
                         dut, stream[pdict["wght"]], openeye_parameter
                     ), f"wght stream not stored correctly in wght_buffer (layer {layer_name})"
-                    assert rtl_test_utils.compare_psum_stream_storage(
-                        dut,
-                        stream[pdict["psum"]],
-                        openeye_parameter,
-                        fully_connected=bool(getattr(lpar, "fully_connected", 0)),
-                    ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
+                    if first_psum_group is None:
+                        logger.warning("Psum check after tile %d: no PE reference, skipping.", layer_repetition + 1)
+                    else:
+                        assert rtl_test_utils.compare_psum_stream_storage(
+                            dut,
+                            stream[pdict["psum"]],
+                            openeye_parameter,
+                            fully_connected=bool(getattr(lpar, "fully_connected", 0)),
+                            first_group=first_psum_group,
+                        ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
 
-            if art.is_output_layer:
+            if art.is_output_layer and (is_last or not is_tiled):
                 await cocotb.start_soon(rtl_test_utils.await_enable_signal(ptp, dut))
                 if fc_write_check is not None:
                     assert fc_write_check.done(), "FC activation RAM writes incomplete"
@@ -261,10 +292,13 @@ async def _execute_single_artifact(
                 )
             if pe_psum_check is not None:
                 assert pe_psum_check.done(), f"PE psum check saw too few passes (layer {layer_name})"
+            if is_tiled and pe_reference is not None:
+                finished_tiles.append(pe_reference)
 
         if (
             ("input" not in layer_name)
             and not art.is_output_layer
+            and (is_last or not is_tiled)
             and "flatten" not in layer_name
             and "concat" not in layer_name
         ):

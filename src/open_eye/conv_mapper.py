@@ -69,7 +69,7 @@ class ConvMapper(LayerMapper):
     """
 
     def __init__(self, params, layer_params, layer_repetition, dram_layer_content, sparse_iacts, sparse_wghts):
-        input_mapper = ConvIactStreamMapper(params, layer_params, layer_repetition, dram_layer_content[0][0], sparse_iacts)
+        input_mapper = ConvIactStreamMapper(params, layer_params, layer_repetition, layer_params.tile_fmap(dram_layer_content[0][0]), sparse_iacts)
         weight_mapper = ConvWghtStreamMapper(params, layer_params, layer_repetition, dram_layer_content[1], sparse_wghts)
         bias_mapper = ConvPsumStreamMapper(params, layer_params, layer_repetition, dram_layer_content[2])
         super().__init__(params, layer_params, layer_repetition, dram_layer_content, input_mapper, weight_mapper, bias_mapper)
@@ -120,8 +120,9 @@ class ConvMapper(LayerMapper):
             list: Packed register values ready for transmission to hardware.
         """
         # === SKIP FLAG DETERMINATION ===
-        # Only load psums at the start of each iact transmission cycle
-        layer_params.skipPsum = 0 if (layer_repetition % layer_params.iact_transmissions_pe) == 0 else 1
+        # Only load psums at the start of each iact transmission cycle; tiles already have their flags
+        if layer_params.tile is None:
+            layer_params.skipPsum = 0 if (layer_repetition % layer_params.iact_transmissions_pe) == 0 else 1
 
         # === PE ALLOCATION BITMAP GENERATION ===
         computing_pes = self._compute_pe_bitmap(params, layer_params)
