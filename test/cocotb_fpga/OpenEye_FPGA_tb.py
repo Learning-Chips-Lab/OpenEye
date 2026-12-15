@@ -27,6 +27,11 @@ os.environ.setdefault("CLOCK_DELAY_UNIT_INPUT", "ps")
 os.environ.setdefault("CLOCK_DELAY_OUTPUT", "100")
 os.environ.setdefault("CLOCK_DELAY_UNIT_OUTPUT", "ps")
 
+def stream_storage_check_enabled():
+    """Iact/wght/psum stream-storage checks after send_stream; OPENEYE_CHECK_STREAM_STORAGE=0 disables them."""
+    return os.environ.get("OPENEYE_CHECK_STREAM_STORAGE", "1") != "0"
+
+
 time_printer = time_stamper.time_stamper()
 _raw_log_level = os.getenv("LOGGER_LEVEL")
 log_level = int(_raw_log_level) if _raw_log_level else logging.INFO
@@ -102,20 +107,21 @@ async def _execute_single_artifact(
             )
             logger.info("Stream is sent.")
 
-            if openeye_parameter.SERIAL != 0:
-                iact_section = art.streams[layer_repetition][strdic.stream_parallel_dict["iact"]]
+            if stream_storage_check_enabled() and openeye_parameter.SERIAL != 0:
+                pdict = strdic.stream_parallel_dict
+                stream = art.streams[layer_repetition]
                 assert rtl_test_utils.compare_iact_stream_storage(
-                    dut, iact_section, openeye_parameter
+                    dut, stream[pdict["iact"]], openeye_parameter
                 ), f"iact stream not stored correctly in BUFFER_A (layer {layer_name})"
-                wght_section = art.streams[layer_repetition][strdic.stream_parallel_dict["wght"]]
                 assert rtl_test_utils.compare_wght_stream_storage(
-                    dut, wght_section, openeye_parameter
+                    dut, stream[pdict["wght"]], openeye_parameter
                 ), f"wght stream not stored correctly in wght_buffer (layer {layer_name})"
-                if getattr(lpar, "fully_connected", 0):
-                    psum_section = art.streams[layer_repetition][strdic.stream_parallel_dict["psum"]]
-                    assert rtl_test_utils.compare_psum_stream_storage(
-                        dut, psum_section, openeye_parameter
-                    ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
+                assert rtl_test_utils.compare_psum_stream_storage(
+                    dut,
+                    stream[pdict["psum"]],
+                    openeye_parameter,
+                    fully_connected=bool(getattr(lpar, "fully_connected", 0)),
+                ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
 
             if art.is_output_layer:
                 await cocotb.start_soon(rtl_test_utils.await_enable_signal(ptp, dut))

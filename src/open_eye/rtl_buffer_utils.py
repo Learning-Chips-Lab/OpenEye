@@ -343,57 +343,84 @@ def compare_wght_stream_storage(dut, wght_words, oep):
     return not error_found
 
 
-def compare_psum_stream_storage(dut, psum_words, oep):
-    """Check that the DMA bias section of an FC stream was written into the psum buffers.
+def compare_psum_stream_storage(dut, psum_words, oep, fully_connected=False):
+    """Check that the DMA bias section of a stream was written into the psum buffers.
 
-    FC branch of GET_BIAS (psum_pipeline.v): every DMA word goes into the slot
-    fsm_x_cl_psum = word_index % CLUSTER_COLUMNS of psum_buffer_data_w, and
-    the shared address advances after CLUSTER_COLUMNS words. The word is
-    copied to every row (cr) and every GLB pair (g). Cell (cc, cr, g) reads
-    its slice of that bus at address = group index.
+    Both branches of GET_BIAS (psum_pipeline.v) end up in the same buffer
+    layout: bus bits [i*TRANS*NUM_GLB + j*TRANS*CC*NUM_GLB + g*CELL_BW +: CELL_BW]
+    feed cell (cc=i, cr=j, g) at address = group index.
+
+    FC: each DMA word goes into slot word_index % CLUSTER_COLUMNS of the bus,
+        copied to every row and GLB pair; a group is CLUSTER_COLUMNS words.
+    Conv: the bus is a shift register. Each DMA word shifts in its low
+        PSUM_OUTPUT_WORDS * TRANS bits. After CONV_BIAS_CYCLES words the whole
+        bus is written (it is not cleared between groups).
     """
     cols = int(oep.Clusters_X)
     rows = int(oep.Clusters_Y)
+    clusters = cols * rows
     glb_pairs = (int(oep.NUM_GLB_PSUM) + 1) // 2
     num_glb = int(oep.NUM_GLB_PSUM)
     trans_bw = int(oep.DATA_PSUM_BITWIDTH)  # SERIAL: TRANS_BITWIDTH_PSUM = DATA_PSUM_BITWIDTH
     cell_bw = int(oep.DATA_PSUM_BITWIDTH) * (2 if num_glb > 1 else 1)
     trans_mask = (1 << trans_bw) - 1
     cell_mask = (1 << cell_bw) - 1
-    groups = len(psum_words) // cols
+    bus_width = trans_bw * clusters * num_glb
+    bus_mask = (1 << bus_width) - 1
+
+    if fully_connected:
+        words_per_group = cols
+        out_words = None
+    else:
+        out_words = 2 if int(oep.DMA_BITWIDTH) == 64 else 1  # PSUM_OUTPUT_WORDS in OpenEye_FPGA.v
+        payload_bw = out_words * trans_bw
+        payload_mask = (1 << payload_bw) - 1
+        words_per_group = -(-clusters * num_glb // out_words)  # CONV_BIAS_CYCLES
+    groups = len(psum_words) // words_per_group
 
     logger.info(
-        "Psum stream check: %d DMA bias words = %d groups of %d (cell width %d bits)",
+        "Psum stream check (%s): %d DMA bias words = %d groups of %d (cell width %d bits)",
+        "FC" if fully_connected else "conv",
         len(psum_words),
         groups,
-        cols,
+        words_per_group,
         cell_bw,
     )
     if groups == 0:
         logger.warning("No complete bias group in the stream; skipping the check.")
         return True
 
-    bus_width = trans_bw * cols * rows * num_glb
+    def cell_value(bus, cc, cr, g):
+        shift = cc * trans_bw * num_glb + cr * cols * trans_bw * num_glb + g * cell_bw
+        return (bus >> shift) & cell_mask
+
+    buses = []
+    if fully_connected:
+        for group in range(groups):
+            bus = 0
+            for slot in range(cols):
+                word = int(psum_words[group * cols + slot]) & trans_mask
+                for cr in range(rows):
+                    for g in range(glb_pairs):
+                        bus |= word << (
+                            slot * trans_bw * num_glb + cr * cols * trans_bw * num_glb + g * trans_bw
+                        )
+            buses.append(bus & bus_mask)
+    else:
+        state = 0
+        for group in range(groups):
+            for k in range(words_per_group):
+                word = int(psum_words[group * words_per_group + k]) & payload_mask
+                state = ((state << payload_bw) | word) & bus_mask
+            buses.append(state)
+
     error_found = False
     errors_logged = 0
-    for group in range(groups):
-        bus = 0
-        for slot in range(cols):
-            word = int(psum_words[group * cols + slot]) & trans_mask
-            for cr in range(rows):
-                for g in range(glb_pairs):
-                    shift = (
-                        slot * trans_bw * num_glb
-                        + cr * cols * trans_bw * num_glb
-                        + g * trans_bw
-                    )
-                    bus |= word << shift
-        bus &= (1 << bus_width) - 1
+    for group, bus in enumerate(buses):
         for cc in range(cols):
             for cr in range(rows):
                 for g in range(glb_pairs):
-                    shift = cc * trans_bw * num_glb + cr * cols * trans_bw * num_glb + g * cell_bw
-                    expected = (bus >> shift) & cell_mask
+                    expected = cell_value(bus, cc, cr, g)
                     cell = dut.PSUM_RAM_X[cc].PSUM_RAM_Y[cr].PSUM_RAM_GLB[g].psum_buffer
                     dut_word = _ram_word(cell.impl.mem[group])
                     if dut_word != expected:
