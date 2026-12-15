@@ -117,6 +117,8 @@ class PsumStreamMapper(object):
                 return []
 
             raw_biases = np.asarray(self.dram_bias, dtype=np.int64).ravel()[:filters]
+            # Unused filters of the last filter set occupy psum addresses too; their bias is 0.
+            raw_biases = np.pad(raw_biases, (0, int(self.layer_params.filter_slots) - len(raw_biases)))
             kernels = int(self.layer_params.different_kernels_per_calculation)
             if kernels > 1 and "depthwise" not in self.layer_params.layer_name:
                 raw_biases = self._biases_per_cluster(raw_biases, kernels)

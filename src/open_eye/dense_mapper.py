@@ -121,7 +121,9 @@ class DenseMapper(LayerMapper):
                   router configurations. In parallel mode, returns indexed configuration values.
         """
         # Skip partial sum (bias) loading unless at the start of a new iact transmission cycle
-        layer_params.skipPsum = 0 if (layer_repetition % layer_params.needed_iact_transmissions) == 0 else 1
+        # (tiles already have their flags)
+        if layer_params.filter_sets is None:
+            layer_params.skipPsum = 0 if (layer_repetition % layer_params.needed_iact_transmissions) == 0 else 1
 
         # === PE ALLOCATION BITMAP ===
         computing_pes = self._compute_pe_bitmap(params, layer_params)
@@ -145,7 +147,7 @@ class DenseMapper(LayerMapper):
                 "kernel_size_x": 1,
                 "kernel_size_y": 1,
                 "x_lines_reg": int(layer_params.iact_x_lines),
-                "needed_wght_cycles": int(layer_params.needed_wght_transmissions),
+                "needed_wght_cycles": len(layer_params.wght_transmissions()),
                 "needed_cycles": int(layer_params.needed_refreshes_mx[layer_repetition][0]),
                 "trans_cycles_psum": int(layer_params.trans_cycles_psum),
                 # GET_WGHT's exit condition (fsm_cycle == trans_cycles_wght - 1)
@@ -251,6 +253,8 @@ class DenseMapper(LayerMapper):
                 "psum_pagu_addr_inc_3": addr_inc[3],
                 "psum_pagu_addr_inc_4": addr_inc[4],
                 "gemm_mode": int(getattr(layer_params, "gemm_mode", 0)),
+                "psum_addr_start": int(layer_params.psum_addr_start),
+                "psum_addr_skip": int(layer_params.psum_addr_skip),
             })
 
             # Slice PE bitmap directly into DMA-width words without binary string conversion

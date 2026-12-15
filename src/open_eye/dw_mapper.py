@@ -252,6 +252,8 @@ class DWMapper(LayerMapper):
                 "psum_pagu_addr_inc_3": addr_inc[3],
                 "psum_pagu_addr_inc_4": addr_inc[4],
                 "gemm_mode": int(getattr(layer_params, "gemm_mode", 0)),
+                "psum_addr_start": int(layer_params.psum_addr_start),
+                "psum_addr_skip": int(layer_params.psum_addr_skip),
             })
 
             # Slice PE bitmap directly into DMA-width words without binary string conversion

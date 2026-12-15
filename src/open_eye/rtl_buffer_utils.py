@@ -343,7 +343,7 @@ def compare_wght_stream_storage(dut, wght_words, oep):
     return not error_found
 
 
-def compare_psum_stream_storage(dut, psum_words, oep, fully_connected=False, first_group=0):
+def compare_psum_stream_storage(dut, psum_words, oep, fully_connected=False, result_groups=()):
     """Check that the DMA bias section of a stream was written into the psum buffers.
 
     Both branches of GET_BIAS (psum_pipeline.v) end up in the same buffer
@@ -356,8 +356,8 @@ def compare_psum_stream_storage(dut, psum_words, oep, fully_connected=False, fir
         PSUM_OUTPUT_WORDS * TRANS bits. After CONV_BIAS_CYCLES words the whole
         bus is written (it is not cleared between groups).
 
-    Groups before first_group are not checked: finished tiles have already
-    replaced those biases by their results.
+    The groups (addresses) in result_groups are not checked: finished tiles have
+    already replaced those biases by their results.
     """
     cols = int(oep.Clusters_X)
     rows = int(oep.Clusters_Y)
@@ -420,7 +420,9 @@ def compare_psum_stream_storage(dut, psum_words, oep, fully_connected=False, fir
 
     error_found = False
     errors_logged = 0
-    for group, bus in list(enumerate(buses))[first_group:]:
+    for group, bus in enumerate(buses):
+        if group in result_groups:
+            continue
         for cc in range(cols):
             for cr in range(rows):
                 for g in range(glb_pairs):

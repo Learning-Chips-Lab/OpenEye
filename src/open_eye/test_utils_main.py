@@ -165,7 +165,9 @@ def make_ref(params, layer_params, layer_name, dram, calculated_results):
             fmt_spec = f"0{params.DMA_BITWIDTH}b"
             with gtu.open_or_create_file(ref_path) as file_dma_ref:
                 lines = []
-                for repetition in range(layer_params.needed_total_transmissions):
+                # A tiled layer is read out once, after its last tile.
+                transmissions = 1 if getattr(layer_params, "tiles", None) else layer_params.needed_total_transmissions
+                for repetition in range(transmissions):
                     tile = (repetition // layer_params.iact_transmissions_pe) % layer_params.psum_transmissions_pe
                     offset = tile * params.Clusters_X * per_column
                     for psum_repetition in range(layer_params.needed_psum_transmissions):
@@ -465,7 +467,7 @@ def refresh_position(x_cor, y_cor, filter, y_line_counter, kernel_counter, layer
 def calculate_conv_serial(params, layer_params, calculated_results, file_dma_ref):
     """Write expected serial DMA output words for Conv2D / Depthwise Conv2D layers."""
     words_per_transmission = params.DMA_BITWIDTH // 32
-    filter_cycles = (layer_params.filters // layer_params.used_psum_per_PE) // layer_params.different_kernels_per_calculation
+    filter_cycles = (layer_params.filter_slots // layer_params.used_psum_per_PE) // layer_params.different_kernels_per_calculation
     les.x_start = 0
     zero_word = gtu.to_twos_complement_string(0, params.DATA_PSUM_BITWIDTH)
     lines = []
@@ -529,7 +531,7 @@ def calculate_conv_serial(params, layer_params, calculated_results, file_dma_ref
             else:
                 filt += 1
 
-        if filt >= layer_params.filters:
+        if filt >= layer_params.filter_slots:
             if x_cor >= layer_params.psum_size_x + layer_params.psum_add_up:
                 les.x_start = 0
             else:

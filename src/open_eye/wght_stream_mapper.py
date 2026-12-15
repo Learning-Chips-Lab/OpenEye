@@ -151,7 +151,7 @@ class WghtStreamMapper(object):
         if self.params.SERIAL:
             # === SERIAL MODE: Multiple transmissions over time ===
             wght_stream = []
-            for layer_repetition_loop in range(int(self.layer_params.needed_wght_transmissions)):
+            for layer_repetition_loop in self.layer_params.wght_transmissions():
                 self.layer_repetition = layer_repetition_loop
                 temp_storage = self._build_transmission_storage()
                 wght_stream.extend(self.create_complete_wght_stream(temp_storage))
@@ -730,7 +730,7 @@ class DenseWghtStreamMapper(WghtStreamMapper):
         """
         wght_stream = []
         # Always iterate through all weight transmissions for Dense layers
-        for layer_repetition_loop in range(int(self.layer_params.needed_wght_transmissions)):
+        for layer_repetition_loop in self.layer_params.wght_transmissions():
             self.layer_repetition = layer_repetition_loop
             temp_storage = self._build_transmission_storage()
             wght_stream.extend(self.create_complete_wght_stream(temp_storage))

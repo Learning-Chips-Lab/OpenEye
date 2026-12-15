@@ -195,7 +195,7 @@ async def _compare_stream_spatial(
                         if x - x_block_base >= x_block_width:
                             f += 1
                             x = x_block_base
-                            if f == layer_parameters.filters:
+                            if f == layer_parameters.filter_slots:
                                 f = 0
                                 x_block_base += x_block_width
                                 x = x_block_base
@@ -209,7 +209,7 @@ async def _compare_stream_spatial(
                         if x >= x_wrap_limit:
                             x = 0
                             f += 1
-                            if f == layer_parameters.filters:
+                            if f == layer_parameters.filter_slots:
                                 f = 0
                                 y += 1
                                 if y >= layer_parameters.iact_size_y:
@@ -306,7 +306,7 @@ async def check_fc_activation_writes(dut, params, layer, activations):
     pe_rows = params.PEs_Y
     rows = params.Clusters_Y
     writes_per_run = pe_rows * channels // 2
-    expected_count = writes_per_run * layer.needed_wght_transmissions
+    expected_count = writes_per_run * len(layer.wght_transmissions())
     converters = []
     for column in range(params.Clusters_X):
         for row in range(rows):

@@ -69,6 +69,8 @@ module psum_pipeline #(
     input wire [11:0] iact_size_x,
     input wire       fully_connected_layer,
     input wire       store_in_psum,
+    input wire [BUFFER_WIDTH-1:0] psum_addr_start,
+    input wire [BUFFER_WIDTH-1:0] psum_addr_skip,
     input wire       send_data_out,
 
     input wire [8*QUANT_AMOUNT-1:0] quant_offset_flat,
@@ -155,6 +157,11 @@ module psum_pipeline #(
   reg [7:0] iact_channel_counter_reg;
   reg [CYCLE_WIDTH-1:0] finished_cycles_psum;
   reg [BUFFER_WIDTH-1:0] psum_buffer_addr_storage;
+  // Tiling: a transmission may hold only some filter sets. After its last set the
+  // address skips the sets that belong to the other transmissions.
+  reg [7:0] filter_set_cnt;
+  wire last_filter_set = filter_set_cnt == needed_wght_cycles - 1;
+  wire [BUFFER_WIDTH-1:0] psum_buffer_addr_next = psum_buffer_addr_storage + filters + (last_filter_set ? psum_addr_skip : 0);
   reg [BUFFER_WIDTH-1:0] psum_buffer_addr_array [CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0][((NUM_GLB_PSUM+1)/2)-1:0];
   reg [1:0] fsm_x_cl_psum;
   reg [7:0] fsm_y_cl_psum;
@@ -267,6 +274,7 @@ module psum_pipeline #(
         end
       end
       psum_buffer_addr_storage    <= 0;
+      filter_set_cnt              <= 0;
       psum_enable_i_reg           <= 0;
       psum_ready_i_reg            <= 0;
       storage_cycles              <= 0;
@@ -412,10 +420,12 @@ module psum_pipeline #(
           fsm_psum_last_state <= PSUM_IDLE;
           storage_cycles      <= 0;
           if (compute_reg) begin
+            psum_buffer_addr_storage <= psum_addr_start;
+            filter_set_cnt           <= 0;
             for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
               for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
                 for (g_psum = 0; g_psum < (NUM_GLB_PSUM+1)/2; g_psum = g_psum + 1) begin
-                  psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_buffer_addr_storage;
+                  psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_addr_start;
                 end
               end
             end
@@ -572,11 +582,12 @@ module psum_pipeline #(
               psum_buffer_en_w       <= 0;
               if (storage_cycles == needed_psum_storage_cycles_reg - 1) begin
                 storage_cycles <= 0;
-                psum_buffer_addr_storage <= psum_buffer_addr_storage + {{6{1'd0}}, filters};
+                psum_buffer_addr_storage <= psum_buffer_addr_next;
+                filter_set_cnt <= last_filter_set ? 0 : filter_set_cnt + 1;
                 for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
                   for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
                     for (g_psum = 0; g_psum < (NUM_GLB_PSUM+1)/2; g_psum = g_psum + 1) begin
-                      psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_buffer_addr_storage + {{6{1'd0}}, filters};
+                      psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_buffer_addr_next;
                     end
                   end
                 end
@@ -596,8 +607,6 @@ module psum_pipeline #(
 
         WAIT_FOR_SENDING_RESULTS: begin
           fsm_psum_cycle        <= fsm_psum_cycle + 1;
-          // Tiling: with store_in_psum the next transmission continues behind these results.
-          if (fsm_psum_cycle == 2) psum_buffer_addr_storage <= store_in_psum ? psum_buffer_addr_storage + {{6{1'd0}}, filters} : 0;
           fsm_psum_last_state   <= WAIT_FOR_SENDING_RESULTS;
           psum_select_cnt_0     <= 0;
           psum_select_cnt_1     <= 0;

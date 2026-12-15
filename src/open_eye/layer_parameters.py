@@ -26,6 +26,7 @@ Typical Usage:
     >>> print(f"Total cycles: {layer_params.Used_refreshes}")
 """
 
+import copy
 import math
 import logging
 
@@ -69,6 +70,9 @@ class LayerParameters:
         self.tile = tile  # (first output row, output rows) of this tile, None for a whole layer
         self.tile_first_iact_row = 0  # first input row of the tile; negative rows are zero padding
         self.tiles = []  # LayerParameters of every tile, one per transmission; empty if not tiled
+        self.filter_sets = None  # (first filter set, sets) of this transmission, None for a whole layer
+        self.psum_addr_start = 0  # first psum buffer address of this transmission
+        self.psum_addr_skip = 0  # psum addresses of other transmissions after each run through the filter sets
         self.psum_buffer_rows = 0  # output rows held by the psum buffer (whole layer, also for a tile)
 
         # === PE Allocation Parameters ===
@@ -121,6 +125,7 @@ class LayerParameters:
 
         # === Layer Shape Information ===
         self.filters = 1
+        self.filter_slots = 1  # filters rounded up to full filter sets, as the psum buffer stores them (conv)
         self.channels = 1
         self.padded_channels = 0
         self.input_shape = []
@@ -610,7 +615,7 @@ class LayerParameters:
             capacity = 160 if self.kernel_size[0] == 5 else 128 if self.kernel_size[0] == 1 else params.Wghts_per_PE
             wght_factor = math.ceil((self.filters * self.used_iact_per_PE) / capacity)
             self.used_wght_per_PE = math.ceil(self.filters / wght_factor) * self.used_iact_per_PE
-            self.used_psum_per_PE = int(self.filters / wght_factor)
+            self.used_psum_per_PE = math.ceil(self.filters / wght_factor)
             self.wght_transmissions_pe = (
                 math.ceil(self.channels / (self.used_channels * self.kernel_per_pe_cluster))
                 * math.ceil(
@@ -756,7 +761,7 @@ class LayerParameters:
         self.psum_pagu_addr_inc[2] = 0
 
         self.psum_pagu_loop_limit[3] = self.iact_x_line_repetitions * self.psum_size_y - 1
-        self.psum_pagu_addr_inc[3] = math.ceil(self.filters / self.different_kernels_per_calculation)
+        self.psum_pagu_addr_inc[3] = math.ceil(self.filter_slots / self.different_kernels_per_calculation)
 
         self.psum_pagu_loop_limit[4] = math.floor(self.different_kernels_per_calculation / max_channels) - 1
         self.psum_pagu_addr_inc[4] = 0
@@ -921,6 +926,12 @@ class LayerParameters:
         self.iteration_for_kernels = math.ceil(self.diff_iact_layer_next_layer / self.different_kernels_per_calculation)
         wght_denom = self.used_channels if is_depthwise else self.used_psum_per_PE
         self.needed_wght_cycles = math.ceil(self.filters / (wght_denom * self.different_kernels_per_calculation))
+        # The hardware always steps by full filter sets, also if the last one is only partly used.
+        self.filter_slots = (
+            self.filters
+            if is_depthwise
+            else self.needed_wght_cycles * self.used_psum_per_PE * self.different_kernels_per_calculation
+        )
 
         psum_cycles = 2 if (params.Clusters_X * params.NUM_GLB_PSUM) == 4 else 1
         if next_layers:
@@ -979,7 +990,7 @@ class LayerParameters:
             math.ceil(self.calc_Y / self.strideY) * self.iact_x_line_repetitions / self.different_kernels_per_calculation
         )
         self.psum_output_words = int(
-            (self.output_cycles * self.filters * params.Clusters * params.NUM_GLB_PSUM) / math.ceil(params.DMA_BITWIDTH / 32)
+            (self.output_cycles * self.filter_slots * params.Clusters * params.NUM_GLB_PSUM) / math.ceil(params.DMA_BITWIDTH / 32)
         )
         self.psum_x_all_cluster = self.different_kernels_per_calculation * self.iact_x_add_up
         if is_depthwise:
@@ -990,8 +1001,15 @@ class LayerParameters:
         self.calculate_needed_refreshes_mx(params)
         self.calculate_fpga_parameters(params)
         self.get_pagu_values(params)
-        if self.tile is None and not is_depthwise:
-            self._split_into_tiles(layer_parameters, layer, params)
+        if self.tile is None:
+            self._split_into_tiles(
+                params,
+                None
+                if is_depthwise
+                else lambda shape: LayerParameters(
+                    layer_parameters, layer, params, self.rel_layers, self.layer_number_in_model, tile=shape
+                ),
+            )
         self.output_logger()
 
     # === Tiling ===
@@ -1043,35 +1061,24 @@ class LayerParameters:
         constructor_rows = words // (self.iact_repetitions_per_write * self.diff_iact_layer)
         return min(rows, constructor_rows - 2 * self.padding_y), min(rows, constructor_rows)
 
-    def _split_into_tiles(self, layer_parameters, layer, params):
+    def _split_rows(self, params):
         """Split the layer along y if its activations do not fit into the buffers.
 
-        Every tile is one transmission. The first one also sends all weights and
-        biases; they stay in their buffers for the other tiles (skipWght, skipPsum).
-        The results of all tiles stay in the psum buffer (store_in_psum) and are
-        read out once, after the last tile.
+        Returns the (first output row, rows) of every tile, or None if no split is needed.
         """
-        if not params.SERIAL:
-            return
         first_capacity, capacity = self._iact_rows_in_buffers(params)
         if self.iact_size_y <= first_capacity:
-            return
+            return None
         needs = f"Layer '{self.layer_name}' has {self.iact_size_y} input rows, but only {first_capacity} fit into the iact memories"
         if self.skipIact:
             # The previous layer writes the whole input into the buffer, nothing is streamed.
             logger.warning("%s; tiling only works for layers that get their activations from the host.", needs)
-            return
+            return None
         if self.strideY != 1 or self.kernel_size[1] % 2 == 0:
             raise ValueError(f"{needs}; tiling supports only stride 1 and odd kernels.")
         overlap = 2 * self.padding_y
         if first_capacity <= self.padding_y or capacity <= overlap:
             raise ValueError(f"{needs}; a tile needs at least {overlap + 1} rows. Increase BUFFER_WIDTH_IACT.")
-        psum_words = self.needed_cycles // self.diff_iact_layer * self.used_psum_per_PE
-        if psum_words > 1 << params.BUFFER_WIDTH_PSUM:
-            raise ValueError(
-                f"Layer '{self.layer_name}' needs {psum_words} psum buffer addresses, "
-                f"BUFFER_WIDTH_PSUM={params.BUFFER_WIDTH_PSUM} is too small."
-            )
 
         shapes = []
         row = 0
@@ -1079,13 +1086,77 @@ class LayerParameters:
             rows = min(capacity - overlap if row else first_capacity - self.padding_y, self.psum_size_y - row)
             shapes.append((row, rows))
             row += rows
-        self.tiles = [
-            LayerParameters(layer_parameters, layer, params, self.rel_layers, self.layer_number_in_model, tile=shape)
-            for shape in shapes
-        ]
-        self.needed_total_transmissions = len(self.tiles)
+        logger.info("%s: split into %d tiles, (first output row, rows) = %s", needs, len(shapes), shapes)
+        return shapes
 
-        for index, tile in enumerate(self.tiles):
+    def _split_filter_sets(self, params, total_sets):
+        """Split the layer along its filter sets if its weights do not fit into the weight buffer.
+
+        A filter set holds the filters that all PEs compute together, with the weights
+        of all input channels. Returns the (first set, sets) of every part, or None.
+        """
+        capacity = 1 << params.BUFFER_WIDTH_WGHT
+        words_per_load = math.ceil(self.used_wght_per_PE / params.PARALLEL_MACS)
+        words = self.needed_wght_transmissions * words_per_load
+        if words <= capacity:
+            return None
+        needs = f"Layer '{self.layer_name}' has {words} weight words, but only {capacity} fit into the weight buffer"
+        loads_per_set, rest = divmod(self.needed_wght_transmissions, total_sets)
+        if rest or "depthwise" in self.layer_name or self.gemm_mode:
+            raise ValueError(f"{needs}; tiling does not support this layer. Increase BUFFER_WIDTH_WGHT.")
+        sets = capacity // (loads_per_set * words_per_load)
+        # used_wght_per_PE (words of one load) is only BUFFER_WIDTH_WGHT bits wide
+        if sets == 0 or words_per_load >= capacity:
+            raise ValueError(
+                f"{needs}; already one filter set with all input channels needs {loads_per_set * words_per_load} words. "
+                "Increase BUFFER_WIDTH_WGHT."
+            )
+        parts = [(first, min(sets, total_sets - first)) for first in range(0, total_sets, sets)]
+        logger.info("%s: split into %d parts, (first filter set, sets) = %s", needs, len(parts), parts)
+        return parts
+
+    def _split_into_tiles(self, params, make_row_tile=None):
+        """Split the layer into several transmissions if the iact or the weight buffer is too small.
+
+        Every transmission computes some output rows (tile) of some filter sets. It only
+        sends the activations and weights that are not in the buffers yet (skipIact,
+        skipWght), the first one also sends all biases. The results of all transmissions
+        stay in the psum buffer (store_in_psum), in the same order as without tiling,
+        and are read out once, after the last one.
+        """
+        if not params.SERIAL:
+            return
+        total_sets = self.needed_psum_transmissions if self.fully_connected else self.needed_wght_cycles
+        row_shapes = self._split_rows(params) if make_row_tile else None
+        parts = self._split_filter_sets(params, total_sets)
+        if row_shapes is None and parts is None:
+            return
+        # Psum addresses: output row > x block > filter set > psum of a PE
+        passes = self.needed_refreshes_mx[0][0] // (self.needed_wght_transmissions // total_sets)
+        psum_words = passes * self.used_psum_per_PE
+        if psum_words > 1 << params.BUFFER_WIDTH_PSUM:
+            raise ValueError(
+                f"Layer '{self.layer_name}' needs {psum_words} psum buffer addresses, "
+                f"BUFFER_WIDTH_PSUM={params.BUFFER_WIDTH_PSUM} is too small."
+            )
+
+        if row_shapes is None:
+            row_tiles = [copy.copy(self)]
+            row_tiles[0].tile = None if self.fully_connected else (0, self.output_shape[2])
+        else:
+            row_tiles = [make_row_tile(shape) for shape in row_shapes]
+        parts = parts or [(0, total_sets)]
+        order = [(row, part) for row in range(len(row_tiles)) for part in range(len(parts))]
+        if len(row_tiles) > 1 and len(parts) > 1:
+            # The tighter memory is loaded only once per tile, the other one repeatedly.
+            iact_need = self.iact_size_y / self._iact_rows_in_buffers(params)[0]
+            wght_need = total_sets / parts[0][1]
+            if wght_need > iact_need:
+                order = [(row, part) for part in range(len(parts)) for row in range(len(row_tiles))]
+
+        self.tiles = []
+        for index, (row, part) in enumerate(order):
+            tile = copy.copy(row_tiles[row])
             # The psum buffer holds the whole layer, so bias loading and read-out do not change.
             for name in (
                 "psum_buffer_rows",
@@ -1099,15 +1170,33 @@ class LayerParameters:
                 "psum_pagu_addr_inc",
             ):
                 setattr(tile, name, getattr(self, name))
-            tile.skipWght = tile.skipPsum = int(index > 0)
-            if index < len(self.tiles) - 1:
+            first_set, sets = parts[part]
+            tile.filter_sets = parts[part]
+            tile.needed_cycles = tile.needed_cycles * sets // total_sets
+            tile.needed_refreshes_mx = [[r * sets // total_sets for r in tile.needed_refreshes_mx[0]]]
+            tile.psum_addr_start = first_set * self.used_psum_per_PE
+            if not self.fully_connected:
+                tile.needed_wght_cycles = sets
+                tile.iact_read_limit_2 = sets - 1
+                tile.psum_addr_start += tile.tile[0] * (psum_words // self.output_shape[2])
+                tile.psum_addr_skip = (total_sets - sets) * self.used_psum_per_PE
+            tile.skipIact = int(self.skipIact or (index > 0 and order[index - 1][0] == row))
+            tile.skipWght = int(index > 0 and order[index - 1][1] == part)
+            tile.skipPsum = int(index > 0)
+            if index < len(order) - 1:
                 tile.send_values_out = 0
                 tile.store_in_psum = 1
                 # The buffer half switches to the output half after a pass; the next tile needs the input half.
                 tile.choose_iact_storage_output = tile.choose_iact_storage_input
-        logger.info(
-            "%s: split into %d tiles, (first output row, rows) = %s", needs, len(shapes), shapes
-        )
+            self.tiles.append(tile)
+        self.needed_total_transmissions = len(self.tiles)
+
+    def wght_transmissions(self):
+        """Indices of the weight loads in this transmission: filter set outside, input channels inside."""
+        if self.filter_sets is None:
+            return range(int(self.needed_wght_transmissions))
+        first, sets = self.filter_sets
+        return range(int(first * self.diff_iact_layer), int((first + sets) * self.diff_iact_layer))
 
     def write_conv2d_layer(self, layer_parameters, layer, params):
         """Compute all configuration parameters for a standard Conv2D layer."""
@@ -1276,6 +1365,7 @@ class LayerParameters:
         self.overhang_discrepancy = (self.used_channels * params.NUM_GLB_WGHT) % (params.MAX_CHANNELS_IACT_GLB * 4)
         self.psum_output_words = self.output_cycles * self.used_psum_per_PE * params.Clusters_X
         self.iact_x_pos_inc = math.ceil(params.NUM_GLB_WGHT * self.used_iact_per_PE / 2) * params.Clusters_Y
+        self._split_into_tiles(params)
 
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Needed transmissions WGHT    : %s", self.needed_wght_transmissions)

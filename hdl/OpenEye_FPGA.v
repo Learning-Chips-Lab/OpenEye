@@ -452,6 +452,8 @@ reg [1023:0] fst_path;
   wire [BUFFER_WIDTH_PSUM-1:0]psum_pagu_addr_inc_2;
   wire [BUFFER_WIDTH_PSUM-1:0]psum_pagu_addr_inc_3;
   wire [BUFFER_WIDTH_PSUM-1:0]psum_pagu_addr_inc_4;
+  wire [BUFFER_WIDTH_PSUM-1:0]psum_addr_start; // First psum buffer address of this transmission.
+  wire [BUFFER_WIDTH_PSUM-1:0]psum_addr_skip;  // Addresses skipped after every needed_wght_cycles result pages.
 
 
   // -----------------------------------------------------------------------
@@ -2768,6 +2770,8 @@ end
       .iact_size_x(iact_size_x),
       .fully_connected_layer(fully_connected_layer),
       .store_in_psum(store_in_psum),
+      .psum_addr_start(psum_addr_start),
+      .psum_addr_skip(psum_addr_skip),
       .send_data_out(send_data_out),
       .quant_offset_flat(quant_offset_flat),
       .quant_exp_flat(quant_exp_flat),
@@ -3238,7 +3242,9 @@ end
         .psum_pagu_addr_inc_2(psum_pagu_addr_inc_2),
         .psum_pagu_addr_inc_3(psum_pagu_addr_inc_3),
         .psum_pagu_addr_inc_4(psum_pagu_addr_inc_4),
-        .concat_limit(concat_limit)
+        .concat_limit(concat_limit),
+        .psum_addr_start(psum_addr_start),
+        .psum_addr_skip(psum_addr_skip)
     );
 
 

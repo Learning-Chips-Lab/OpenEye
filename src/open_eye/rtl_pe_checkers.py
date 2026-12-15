@@ -36,6 +36,13 @@ class PePsumReference:
         self.fmap = np.asarray(fmap, dtype=np.int64)
         self.active = np.asarray(lpar.computing_mx)  # [cl_x][cl_y][pe_y][pe_x]
         self.num_psums = int(lpar.used_psum_per_PE)
+        # A tile may compute only some filter sets: (first set, number of sets)
+        self.part = getattr(lpar, "filter_sets", None)
+
+    def computed_filters(self):
+        """Mask of the filters this transmission computes."""
+        sets = np.arange(self.filters) // self.filters_per_set
+        return (sets >= self.first_filter_set) & (sets < self.first_filter_set + self.filter_sets)
 
 
 class ConvPePsumReference(PePsumReference):
@@ -77,7 +84,8 @@ class ConvPePsumReference(PePsumReference):
         self.x_per_pass = self.clusters_per_block // self.rows_of_clusters * oep.PEs_X
         self.x_blocks = math.ceil(self.x_slots / self.x_per_pass)
         self.filters_per_set = self.num_psums * self.kernel_blocks
-        self.filter_sets = math.ceil(self.filters / self.filters_per_set)
+        self.all_filter_sets = math.ceil(self.filters / self.filters_per_set)
+        self.first_filter_set, self.filter_sets = self.part or (0, self.all_filter_sets)
         self.num_passes = self.channel_groups * self.x_blocks * self.out_y * self.filter_sets
 
         # Zero padding: positions outside the feature map contribute nothing.
@@ -92,6 +100,7 @@ class ConvPePsumReference(PePsumReference):
         rest, filter_set = divmod(rest, self.filter_sets)
         out_y, x_block = divmod(rest, self.x_blocks)
         out_y += self.first_out_y
+        filter_set += self.first_filter_set
 
         if self.kernel_blocks > 1:
             package = oep.Clusters_X * (cl_y // self.rows_of_clusters) + cl_x
@@ -167,6 +176,27 @@ class ConvPePsumReference(PePsumReference):
             total[filters[valid], out_x, out_y - self.first_out_y] += self.expected(pass_idx, cl_x, cl_y, pe_x, pe_y)[valid]
         return total
 
+    def stored_results(self):
+        """Yield (cl_x, cl_y, psum port, address, (filter, x, y)) of every result in the psum buffer.
+
+        The address is the one of the untiled layer: output row, x block, filter set,
+        psum of the PE (innermost). Channel groups add up at the same addresses.
+        """
+        # The psums of a cluster package leave through its first cluster row.
+        ports = [
+            (cl_x, cl_y, pe_x)
+            for cl_x, cl_y, pe_y, pe_x in np.argwhere(self.active == 1).tolist()
+            if pe_y == 0 and cl_y % self.rows_of_clusters == 0
+        ]
+        for group in range(self.num_passes // self.channel_groups):
+            rest, filter_set = divmod(group, self.filter_sets)
+            page = (rest + self.first_out_y * self.x_blocks) * self.all_filter_sets + filter_set + self.first_filter_set
+            for cl_x, cl_y, pe_x in ports:
+                filters, _, _, out_x, out_y = self.locate(group * self.channel_groups, cl_x, cl_y, pe_x, 0)
+                for psum, filt in enumerate(filters):
+                    used = filt < self.filters and out_x < self.out_x
+                    yield cl_x, cl_y, pe_x, page * self.num_psums + psum, (filt, out_x, out_y) if used else None
+
     def _all_pes(self):
         for pass_idx in range(self.num_passes):
             for cl_x, cl_y, pe_y, pe_x in np.argwhere(self.active == 1).tolist():
@@ -183,12 +213,15 @@ class DensePePsumReference(PePsumReference):
         super().__init__(oep, lpar, fmap, weights)
         self.filters, self.channels = self.weights.shape[:2]
         self.slices = int(lpar.diff_iact_layer)
-        self.num_passes = self.slices * int(lpar.needed_psum_transmissions)
+        self.filters_per_set = self.num_psums * oep.Clusters_X
+        self.first_filter_set, self.filter_sets = self.part or (0, int(lpar.needed_psum_transmissions))
+        self.num_passes = self.slices * self.filter_sets
 
     def locate(self, pass_idx, cl_x, cl_y, pe_x, pe_y):
         """Return (filter indices, channel indices) of one PE in one pass."""
         oep = self.oep
         filter_set, input_slice = divmod(pass_idx, self.slices)
+        filter_set += self.first_filter_set
         filters = (filter_set * oep.Clusters_X + cl_x) * self.num_psums + np.arange(self.num_psums)
         # Activations are dealt to the PE rows in pairs.
         per_pe = int(self.lpar.used_iact_per_PE)
@@ -234,6 +267,15 @@ class DensePePsumReference(PePsumReference):
                 total[filters[valid]] += self.expected(pass_idx, cl_x, cl_y, pe_x, pe_y)[valid]
         return total
 
+    def stored_results(self):
+        """Yield (cl_x, cl_y, psum port, address, (filter,)) of every result in the psum buffer."""
+        for filter_set in range(self.filter_sets):
+            for cl_x in range(self.oep.Clusters_X):
+                filters = self.locate(filter_set * self.slices, cl_x, 0, 0, 0)[0]
+                for psum, filt in enumerate(filters):
+                    addr = (self.first_filter_set + filter_set) * self.num_psums + psum
+                    yield cl_x, 0, 0, addr, (filt,) if filt < self.filters else None
+
 
 def build_pe_psum_reference(oep, lpar, layer_name, dram, ref_results):
     """Build the PE reference for a layer, or return None if the layer is not covered.
@@ -261,7 +303,9 @@ def build_pe_psum_reference(oep, lpar, layer_name, dram, ref_results):
     known = np.asarray([ref_results[f] for f in range(filters)], dtype=np.int64)
     if lpar.tile:
         known = known[:, :, reference.first_out_y : reference.first_out_y + reference.out_y]
-    if not np.array_equal(reference.totals() + bias.reshape((-1,) + (1,) * (known.ndim - 1)), known):
+    totals = reference.totals() + bias.reshape((-1,) + (1,) * (known.ndim - 1))
+    computed = reference.computed_filters()
+    if not np.array_equal(totals[computed], known[computed]):
         logger.warning(
             "PE psum check: no valid pass schedule known for layer '%s' with this geometry, skipping.", layer_name
         )
@@ -272,51 +316,39 @@ def build_pe_psum_reference(oep, lpar, layer_name, dram, ref_results):
 def compare_tile_results(dut, oep, references, ref_results):
     """Check that the psum buffer still holds the final results of the finished tiles.
 
-    The tiles fill the buffer one after the other, num_psums addresses per pass
-    (the channel groups of an output value add up at the same addresses).
-    Returns (ok, number of addresses that belong to the finished tiles).
+    Returns (ok, set of addresses that belong to the finished tiles).
     """
     bits = int(oep.DATA_PSUM_BITWIDTH)
-    glb_pairs = (int(oep.NUM_GLB_PSUM) + 1) // 2
-    per_word = int(oep.NUM_GLB_PSUM) // glb_pairs
-    base = checked = errors = 0
+    per_word = int(oep.NUM_GLB_PSUM) // ((int(oep.NUM_GLB_PSUM) + 1) // 2)
+    addresses = set()
+    checked = errors = 0
     for reference in references:
-        # The psums of a cluster package leave through its first cluster row.
-        ports = [
-            (cl_x, cl_y, pe_x)
-            for cl_x, cl_y, pe_y, pe_x in np.argwhere(reference.active == 1).tolist()
-            if pe_y == 0 and cl_y % reference.rows_of_clusters == 0
-        ]
-        for group in range(reference.num_passes // reference.channel_groups):
-            for cl_x, cl_y, pe_x in ports:
-                filters, _, _, out_x, out_y = reference.locate(group * reference.channel_groups, cl_x, cl_y, pe_x, 0)
-                if out_x >= reference.out_x:
-                    continue
-                mem = dut.PSUM_RAM_X[cl_x].PSUM_RAM_Y[cl_y].PSUM_RAM_GLB[pe_x // per_word].psum_buffer.impl.mem
-                for psum, filt in enumerate(filters):
-                    if filt >= reference.filters:
-                        continue
-                    addr = base + group * reference.num_psums + psum
-                    word = _ram_word(mem[addr])
-                    value = None
-                    if word is not None:
-                        value = _signed((word >> (pe_x % per_word * bits)) & ((1 << bits) - 1), bits)
-                    checked += 1
-                    expected = int(ref_results[filt][out_x][out_y])
-                    if value != expected:
-                        errors += 1
-                        if errors <= MAX_LOGGED:
-                            logger.error(
-                                "Tile result mismatch; cluster(x=%d,y=%d) psum port %d addr %d (filter %d x %d y %d): "
-                                "Ref-Value: %d DUT-Value: %s",
-                                cl_x, cl_y, pe_x, addr, filt, out_x, out_y, expected, "X" if value is None else value,
-                            )
-        base += reference.num_passes // reference.channel_groups * reference.num_psums
+        for cl_x, cl_y, port, addr, index in reference.stored_results():
+            addresses.add(addr)
+            if index is None:
+                continue
+            word = _ram_word(
+                dut.PSUM_RAM_X[cl_x].PSUM_RAM_Y[cl_y].PSUM_RAM_GLB[port // per_word].psum_buffer.impl.mem[addr]
+            )
+            value = None if word is None else _signed((word >> (port % per_word * bits)) & ((1 << bits) - 1), bits)
+            expected = ref_results
+            for i in index:
+                expected = expected[i]
+            checked += 1
+            if value != int(expected):
+                errors += 1
+                if errors <= MAX_LOGGED:
+                    logger.error(
+                        "Tile result mismatch; cluster(x=%d,y=%d) psum port %d addr %d (filter, x, y = %s): "
+                        "Ref-Value: %d DUT-Value: %s",
+                        cl_x, cl_y, port, addr, tuple(int(i) for i in index), int(expected),
+                        "X" if value is None else value,
+                    )
     logger.info(
-        "Psum tile check: %d results of %d finished tiles in psum addresses 0 to %d, %d wrong.",
-        checked, len(references), base - 1, errors,
+        "Psum tile check: %d results of %d finished tiles at %d psum addresses, %d wrong.",
+        checked, len(references), len(addresses), errors,
     )
-    return errors == 0, base
+    return errors == 0, addresses
 
 
 def _get_pe(dut, cl_x, cl_y, pe_x, pe_y):

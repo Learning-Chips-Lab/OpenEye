@@ -121,7 +121,7 @@ class ConvMapper(LayerMapper):
         """
         # === SKIP FLAG DETERMINATION ===
         # Only load psums at the start of each iact transmission cycle; tiles already have their flags
-        if layer_params.tile is None:
+        if layer_params.filter_sets is None:
             layer_params.skipPsum = 0 if (layer_repetition % layer_params.iact_transmissions_pe) == 0 else 1
 
         # === PE ALLOCATION BITMAP GENERATION ===
@@ -236,6 +236,8 @@ class ConvMapper(LayerMapper):
                 "psum_pagu_addr_inc_4": layer_params.psum_pagu_addr_inc[4],
                 "gemm_mode": getattr(layer_params, "gemm_mode", 0),
                 "concat_limit": layer_params.concat_limit,
+                "psum_addr_start": layer_params.psum_addr_start,
+                "psum_addr_skip": layer_params.psum_addr_skip,
             })
 
             # Slice PE bitmap directly into DMA-width words without binary string conversion
