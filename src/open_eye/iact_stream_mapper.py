@@ -190,6 +190,9 @@ class IactStreamMapper(object):
         """
         # Transpose from [C][X][Y] to [Y][X][C] for row-major ordering
         values = np.transpose(np.asarray(self.dram_fmap), axes=(2, 1, 0))
+        if int(self.layer_params.padded_channels) > values.shape[2]:
+            # The hardware reads full channel groups; fill the last one with zeros.
+            values = np.pad(values, ((0, 0), (0, 0), (0, int(self.layer_params.padded_channels) - values.shape[2])))
         iact_size_y, iact_size_x, channels = values.shape
         group_size = int(self.layer_params.cont_iact_channels_glb)
 

@@ -37,6 +37,11 @@ def pe_psum_check_enabled():
     return os.environ.get("OPENEYE_CHECK_PE_PSUMS", "1") != "0"
 
 
+def pe_operand_check_enabled():
+    """Check every PE's iacts and weights at compute start (SPARSITY_EN=0); OPENEYE_CHECK_PE_OPERANDS=0 disables it."""
+    return os.environ.get("OPENEYE_CHECK_PE_OPERANDS", "1") != "0"
+
+
 time_printer = time_stamper.time_stamper()
 _raw_log_level = os.getenv("LOGGER_LEVEL")
 log_level = int(_raw_log_level) if _raw_log_level else logging.INFO
@@ -101,16 +106,26 @@ async def _execute_single_artifact(
                     )
                 )
 
-            pe_psum_check = None
-            if pe_psum_check_enabled() and not is_pooling:
+            # A mismatch raises inside the check task, which fails the test right away.
+            check_operands = pe_operand_check_enabled() and openeye_parameter.SPARSITY_EN == 0 and not is_pooling
+            check_psums = pe_psum_check_enabled() and not is_pooling
+            pe_reference = None
+            if check_operands or check_psums:
                 pe_reference = rtl_test_utils.build_pe_psum_reference(
                     openeye_parameter, lpar, layer_name, dram, art.ref_results
                 )
-                if pe_reference is not None:
-                    # A mismatch raises inside the task, which fails the test right away.
-                    pe_psum_check = cocotb.start_soon(
-                        rtl_test_utils.check_pe_psums(dut, openeye_parameter, pe_reference, layer_name)
+            pe_operand_check = None
+            if check_operands:
+                pe_operand_check = cocotb.start_soon(
+                    rtl_test_utils.check_pe_operands(
+                        dut, openeye_parameter, lpar, pe_reference, layer_name, layer_repetition
                     )
+                )
+            pe_psum_check = None
+            if check_psums and pe_reference is not None:
+                pe_psum_check = cocotb.start_soon(
+                    rtl_test_utils.check_pe_psums(dut, openeye_parameter, pe_reference, layer_name)
+                )
 
             await cocotb.start_soon(
                 rtl_test_utils.send_stream(
@@ -238,6 +253,12 @@ async def _execute_single_artifact(
                 await cocotb.start_soon(rtl_test_utils.await_ready_signal(ptp, dut))
                 time_printer.timestamp("Ready signal detected. Start new stream", logger)
 
+            if pe_operand_check is not None:
+                core = dut.OpenEye_Parallel
+                assert pe_operand_check.done(), (
+                    f"finished_cycles did not reach needed_cycles: {core.finished_cycles.value.to_unsigned()} "
+                    f"of {core.needed_cycles_i_reg.value.to_unsigned()} (layer {layer_name})"
+                )
             if pe_psum_check is not None:
                 assert pe_psum_check.done(), f"PE psum check saw too few passes (layer {layer_name})"
 

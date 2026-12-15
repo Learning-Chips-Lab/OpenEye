@@ -22,6 +22,7 @@ from open_eye.rtl_buffer_utils import _ram_word, _signed
 logger = logging.getLogger("cocotb")
 
 CALCULATE_PSUM = 2  # fsm_psum_current_state in psum_pipeline.v
+MAIN_IDLE = 0  # fsm_current_state in OpenEye_Parallel.v
 MAX_LOGGED = 16
 
 
@@ -40,7 +41,7 @@ class PePsumReference:
 class ConvPePsumReference(PePsumReference):
     """Row-stationary conv: PE column = output x, PE row = kernel column.
 
-    Pass order, innermost first: channel group, x block, output y, filter set.
+    Pass order, innermost first: channel group, filter set, x block, output y.
     Clusters are filled along x. different_kernels_per_calculation filter blocks
     run in parallel: block b computes the filters b, b + n, b + 2n, ... with
     n = different_kernels_per_calculation, which may be any value that fits.
@@ -87,8 +88,8 @@ class ConvPePsumReference(PePsumReference):
         """Return (filter indices, channel indices, kernel column, out x, out y)."""
         oep = self.oep
         rest, channel_group = divmod(pass_idx, self.channel_groups)
-        rest, x_block = divmod(rest, self.x_blocks)
-        filter_set, out_y = divmod(rest, self.out_y)
+        rest, filter_set = divmod(rest, self.filter_sets)
+        out_y, x_block = divmod(rest, self.x_blocks)
 
         if self.kernel_blocks > 1:
             package = oep.Clusters_X * (cl_y // self.rows_of_clusters) + cl_x
@@ -101,11 +102,30 @@ class ConvPePsumReference(PePsumReference):
 
         filters = filter_set * self.filters_per_set + kernel_block + self.kernel_blocks * np.arange(self.num_psums)
         kernel_col = (cl_y % self.rows_of_clusters) * oep.PEs_Y + pe_y % self.kernel_x
-        channel_start = channel_group * math.ceil(self.channels / self.channel_groups) + math.ceil(
-            (pe_y % self.kernels_per_cluster) * self.channels / self.channel_groups / self.kernels_per_cluster
-        )
-        channels = np.arange(channel_start, min(channel_start + int(self.lpar.used_channels), self.channels))
+        # Full groups of used_channels per pass; only the last group may be incomplete.
+        used_channels = int(self.lpar.used_channels)
+        channel_start = used_channels * (channel_group * self.kernels_per_cluster + pe_y % self.kernels_per_cluster)
+        channels = np.arange(channel_start, min(channel_start + used_channels, self.channels))
         return filters, channels, kernel_col, out_x, out_y
+
+    def operands(self, pass_idx, cl_x, cl_y, pe_x, pe_y):
+        """Activations [n] and weights [n][psum address] in the order the PE reads them.
+
+        Activations are stored kernel row by kernel row, channels innermost.
+        Unused positions (no such channel, filter or kernel column) are 0.
+        """
+        filters, channels, kernel_col, out_x, out_y = self.locate(pass_idx, cl_x, cl_y, pe_x, pe_y)
+        stored_channels = int(self.lpar.used_channels)
+        iacts = np.zeros((self.kernel_y, stored_channels), dtype=np.int64)
+        weights = np.zeros((self.kernel_y, stored_channels, self.num_psums), dtype=np.int64)
+        if kernel_col < self.kernel_x:
+            x = self.pad + out_x * self.stride_x + kernel_col - self.kernel_x // 2
+            y = self.pad + out_y * self.stride_y - (self.kernel_y - 1) // 2
+            valid = filters < self.filters
+            iacts[:, : len(channels)] = self.padded[channels, x, y : y + self.kernel_y].T
+            taps = self.weights[..., kernel_col][channels][:, filters[valid]]  # [channel][filter][kernel row]
+            weights[:, : len(channels), valid] = taps.transpose(2, 0, 1)
+        return iacts.reshape(-1), weights.reshape(-1, self.num_psums)
 
     def expected(self, pass_idx, cl_x, cl_y, pe_x, pe_y):
         """Partial sums of one PE in one pass, indexed like the PE's psum addresses."""
@@ -174,6 +194,17 @@ class DensePePsumReference(PePsumReference):
         base = (input_slice * oep.Clusters_Y + cl_y) * oep.PEs_Y * per_pe + pe_y * 2
         channels = base + word % 2 + (word // 2) * 2 * oep.PEs_Y
         return filters, channels[channels < self.channels]
+
+    def operands(self, pass_idx, cl_x, cl_y, pe_x, pe_y):
+        """Activations [n] and weights [n][psum address] in the order the PE reads them."""
+        filters, channels = self.locate(pass_idx, cl_x, cl_y, pe_x, pe_y)
+        stored = int(self.lpar.used_iact_per_PE)
+        iacts = np.zeros(stored, dtype=np.int64)
+        weights = np.zeros((stored, self.num_psums), dtype=np.int64)
+        valid = filters < self.filters
+        iacts[: len(channels)] = self.fmap[channels]
+        weights[: len(channels), valid] = self.weights[filters[valid]][:, channels].T
+        return iacts, weights
 
     def expected(self, pass_idx, cl_x, cl_y, pe_x, pe_y):
         """Partial sums of one PE in one pass, indexed like the PE's psum addresses."""
@@ -331,4 +362,129 @@ async def check_pe_psums(dut, oep, reference, layer_name):
         reference.num_passes,
         int((reference.active == 1).sum()),
         int(reference.lpar.different_kernels_per_calculation),
+    )
+
+
+def _read_pe_operands(pe, oep, num_iacts, num_psums):
+    """Read activations [n] and weights [n][psum address] from a PE's SPads (SPARSITY_EN = 0).
+
+    The dense PE reads both SPads from address 0 upwards. A weight word holds one
+    weight per MAC lane; each activation starts at a new word. None marks X/Z.
+    """
+    macs = int(oep.PARALLEL_MACS)
+    iact_bits, wght_bits = int(oep.IACT_Bitwidth), int(oep.WGHT_Bitwidth)
+    iact_mem = pe.iact_data_SPad.ram.impl.mem
+    wght_mem = pe.weight_data_SPad.ram.impl.mem
+    words_per_iact = math.ceil(num_psums / macs)
+
+    iacts = []
+    weights = []
+    for i in range(num_iacts):
+        word = _ram_word(iact_mem[i])
+        iacts.append(None if word is None else _signed(word & ((1 << iact_bits) - 1), iact_bits))
+        row = []
+        for j in range(words_per_iact):
+            word = _ram_word(wght_mem[i * words_per_iact + j])
+            for lane in range(macs):
+                value = None if word is None else (word >> (lane * wght_bits)) & ((1 << wght_bits) - 1)
+                row.append(None if value is None else _signed(value, wght_bits))
+        weights.append(row[:num_psums])
+    return iacts, weights
+
+
+def compare_pe_operands(dut, oep, reference, pass_idx):
+    """Compare activations and weights in the SPads of all active PEs with the reference."""
+    iact_bits, wght_bits = int(oep.IACT_Bitwidth), int(oep.WGHT_Bitwidth)
+    compute = str(dut.OpenEye_Parallel.compute_cluster_i_reg.value)[::-1]
+    pes_per_cluster = oep.PEs_X * oep.PEs_Y
+    pes = np.argwhere(reference.active == 1).tolist()
+    wrong_pes = 0
+    for cl_x, cl_y, pe_y, pe_x in pes:
+        where = (pass_idx, cl_x, cl_y, pe_x, pe_y)
+        ref_iacts, ref_weights = reference.operands(*where)
+        ref_iacts = [_signed(int(v) & ((1 << iact_bits) - 1), iact_bits) for v in ref_iacts]
+        ref_weights = [[_signed(int(v) & ((1 << wght_bits) - 1), wght_bits) for v in row] for row in ref_weights]
+        iacts, weights = _read_pe_operands(
+            _get_pe(dut, cl_x, cl_y, pe_x, pe_y), oep, len(ref_iacts), reference.num_psums
+        )
+        bit = (cl_x * oep.Clusters_Y + cl_y) * pes_per_cluster + pe_y * oep.PEs_X + pe_x
+        started = compute[bit] == "1"
+        if started and iacts == ref_iacts and weights == ref_weights:
+            continue
+        wrong_pes += 1
+        if wrong_pes > MAX_LOGGED:
+            continue
+        logger.error(
+            "PE operand mismatch; pass %d cluster(x=%d,y=%d) PE(x=%d,y=%d): %s%s",
+            *where,
+            reference.describe(*where),
+            "" if started else "; compute_cluster_i_reg is not set",
+        )
+        if iacts != ref_iacts:
+            logger.error("    iacts Ref-Value: %s", ref_iacts)
+            logger.error("    iacts DUT-Value: %s", ["X" if v is None else v for v in iacts])
+        filters = reference.filter_indices(*where)
+        bad = [(i, a) for i, row in enumerate(ref_weights) for a, v in enumerate(row) if v != weights[i][a]]
+        for i, addr in bad[:4]:
+            value = weights[i][addr]
+            logger.error(
+                "    weight of iact %d, filter %d: Ref-Value: %d DUT-Value: %s",
+                i,
+                filters[addr],
+                ref_weights[i][addr],
+                "X" if value is None else value,
+            )
+        if len(bad) > 4:
+            logger.error("    ... and %d further wrong weights.", len(bad) - 4)
+    if wrong_pes > MAX_LOGGED:
+        logger.error("... and %d further PEs with wrong operands.", wrong_pes - MAX_LOGGED)
+    return wrong_pes, len(pes)
+
+
+async def check_pe_operands(dut, oep, lpar, reference, layer_name, layer_repetition=0):
+    """Check every compute start (compute_cluster_i_reg) of a layer; only for SPARSITY_EN = 0.
+
+    At each start, finished_cycles must have advanced by one, and all active PEs
+    must hold the activations and weights of this pass. The task only finishes
+    once finished_cycles reaches needed_cycles_i_reg. With reference None only
+    the cycles are checked.
+    """
+    core = dut.OpenEye_Parallel
+    if reference is not None:
+        needed = reference.num_passes
+    elif "dense" in str(lpar.layer_name):
+        needed = int(lpar.needed_refreshes_mx[layer_repetition][0])
+    else:
+        needed = int(lpar.needed_cycles)
+    pass_idx = 0
+    was_started = False
+    while pass_idx < needed:
+        await RisingEdge(dut.clk_i)
+        started = "1" in str(core.compute_cluster_i_reg.value)
+        if started and not was_started:
+            finished_dut, needed_dut = int(core.finished_cycles.value), int(core.needed_cycles_i_reg.value)
+            assert needed_dut == needed, (
+                f"needed_cycles_i_reg is {needed_dut}, expected {needed} (layer {layer_name})"
+            )
+            assert finished_dut == pass_idx + 1, (
+                f"finished_cycles is {finished_dut} at compute start {pass_idx + 1} of {needed} (layer {layer_name})"
+            )
+            if reference is not None:
+                wrong, total = compare_pe_operands(dut, oep, reference, pass_idx)
+                assert wrong == 0, (
+                    f"{wrong} of {total} PEs hold wrong iacts or weights at compute start of pass {pass_idx} "
+                    f"of {needed} (layer {layer_name})"
+                )
+            pass_idx += 1
+        elif pass_idx > 0 and int(core.fsm_current_state.value) == MAIN_IDLE:
+            raise AssertionError(
+                f"OpenEye_Parallel went idle at finished_cycles = {int(core.finished_cycles.value)} "
+                f"of {needed} needed cycles (layer {layer_name})"
+            )
+        was_started = started
+    logger.info(
+        "PE operand check: layer '%s', finished_cycles reached needed_cycles (%d)%s.",
+        layer_name,
+        needed,
+        "" if reference is None else f", iacts and weights of {int((reference.active == 1).sum())} PEs ok in each",
     )

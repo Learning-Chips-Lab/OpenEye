@@ -480,7 +480,10 @@ class WghtStreamMapper(object):
         data_per_trans = math.floor(trans_bw / woh_bw)
         total_trans = math.floor(params.Wghts_per_PE / data_per_trans)
         max_lines = math.ceil(layer_params.used_wght_per_PE / params.PARALLEL_MACS)
-        keep_zeros = (not self.SKIP_ZERO_WORDS) or (layer_params.needed_wght_transmissions > 1)
+        # Only the sparse format may drop zeros; in dense mode the position is the address.
+        keep_zeros = (
+            (not self.SKIP_ZERO_WORDS) or (layer_params.needed_wght_transmissions > 1) or (not params.SPARSITY_EN)
+        )
 
         limit = min(int(total_trans), int(max_lines))
         if limit <= 0:
@@ -583,6 +586,9 @@ class ConvWghtStreamMapper(WghtStreamMapper):
         iact_trans = layer_params.iact_transmissions_pe
         kernels_per_cluster = layer_params.kernel_per_pe_cluster
         rep_mod = layer_repetition % iact_trans
+        # The hardware always steps by full channel groups (iact_channels_per_pe). If the
+        # channel count is no multiple of it, the last group is padded with zero weights.
+        in_channels = layer_params.used_channels * kernels_per_cluster * iact_trans
         channels_per_trans_ceil = math.ceil(in_channels / iact_trans)
         channels_per_trans_floor = int(in_channels / iact_trans)
 
@@ -636,7 +642,7 @@ class ConvWghtStreamMapper(WghtStreamMapper):
                         if valid_kr and (0 <= channel < d0) and (0 <= filters < d1) and (0 <= kernel_x < d2):
                             val = int(dram_kr[channel, filters, kernel_x])
                             spad_storage[w_idx][m_idx][0] = val
-                            if val == 0:
+                            if val == 0 and params.SPARSITY_EN:
                                 overhead_counter += 1
                             else:
                                 spad_storage[w_idx][m_idx][1] = overhead_counter
@@ -666,7 +672,7 @@ class ConvWghtStreamMapper(WghtStreamMapper):
                     try:
                         val = int(dram[channel][filters][kernel_x][kernel_row])
                         spad_storage[w_idx][m_idx][0] = val
-                        if val == 0:
+                        if val == 0 and params.SPARSITY_EN:
                             overhead_counter += 1
                         else:
                             spad_storage[w_idx][m_idx][1] = overhead_counter

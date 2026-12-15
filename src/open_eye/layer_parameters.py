@@ -112,6 +112,7 @@ class LayerParameters:
         # === Layer Shape Information ===
         self.filters = 1
         self.channels = 1
+        self.padded_channels = 0
         self.input_shape = []
         self.kernel_shape = []
         self.output_shape = []
@@ -530,6 +531,9 @@ class LayerParameters:
             self.used_channels = 1 << (raw_channels.bit_length() - 1)
 
         self.used_channels = min(self.channels, self.used_channels, 8)
+        if self.used_channels > 1 and "depthwise" not in self.layer_name:
+            # The iact buffer stores channels in pairs, so an odd count is padded by one.
+            self.used_channels += self.used_channels % 2
         self.channel_div_trans = math.ceil(self.used_channels / params.MAX_CHANNELS_IACT_GLB)
         self.cont_iact_channels_glb = min(self.used_channels, params.MAX_CHANNELS_IACT_GLB)
 
@@ -775,7 +779,7 @@ class LayerParameters:
             (params.IACT_RAM_CELLS * params.IACT_RAM_CELLS_WORD_BITWIDTH) / params.DMA_BITWIDTH
         )
         raw_iact_cycles = math.ceil(
-            params.IACT_Bitwidth * self.iact_size_x * self.iact_size_y * self.channels / params.DMA_BITWIDTH
+            params.IACT_Bitwidth * self.iact_size_x * self.iact_size_y * max(self.channels, self.padded_channels) / params.DMA_BITWIDTH
         )
         missing_cycles = (
             self.iact_cycles_one_word_all_ram - (raw_iact_cycles % self.iact_cycles_one_word_all_ram)
@@ -826,6 +830,9 @@ class LayerParameters:
         )
 
         self.diff_iact_layer = math.ceil(self.input_shape[3] / self.used_channels)
+        if not is_depthwise:
+            # Channels the hardware processes: always full groups of used_channels.
+            self.padded_channels = self.diff_iact_layer * self.used_channels
         next_layers = self.rel_layers["Next_Layer"][self.layer_name]
         if next_layers:
             if is_depthwise:
