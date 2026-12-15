@@ -80,16 +80,10 @@ and remain stable during computation:
      - PSUM buffer passes
    * - ``fc_size_reg[11:0]``
      - FC layer input length
-   * - ``iact_needed_cycles[10:0]``
-     - Iact streaming cycle count
    * - ``output_cycles[7:0]``
      - Output buffer read cycles
-   * - ``needed_iact_buffer_words_reg``
-     - Words in iact stream buffer
    * - ``add_up[2:0]``
      - Extra overlap columns
-   * - ``iact_converter_buffer_addr_max_cycles[7:0]``
-     - Max address cycles in iact converter
    * - ``choose_iact_buffer_input/output``
      - Double-buffer selector
 

@@ -289,10 +289,8 @@ def _log_layer_summaries(layer_parameters):
     """Log compact per-layer parameter summaries and optional full PAGU parameter dumps."""
     if os.environ.get("DUMP_LAYER_PARAMS"):
         extra_keys = {
-            "iact_x_lines",
             "iact_x_line_repetitions",
             "iact_words_per_compute",
-            "needed_iact_buffer_words",
             "needed_Iact_writes",
             "channel_div_trans",
             "used_channels",
@@ -301,9 +299,6 @@ def _log_layer_summaries(layer_parameters):
             "iact_repetitions_per_write",
             "iact_converter_max_cycles",
             "buffer_cycles_for_x_iact",
-            "iact_converter_buffer_addr_max_cycles",
-            "lower_bound",
-            "upper_bound",
             "used_Y_cluster",
             "y_lines_per_calculation",
             "different_kernels_per_calculation",

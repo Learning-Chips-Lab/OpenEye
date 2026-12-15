@@ -405,7 +405,6 @@ reg [1023:0] fst_path;
   reg reset_cycle;                                     // Pulse that resets all iteration counters (current_cycle, iact_cycle_count, etc.) to 0.
   wire send_data_out;                                  // When 1: final results go directly to DMA output (PSUM_SEND_RESULTS). When 0: quantize and loop back as next-layer iact.
   wire [7:0] iact_x_line_repetitions;                  // How many times each iact x-line is reused across cluster columns (from dma_storage).
-  wire [7:0] buffer_cycles_for_x_iact;                 // How many times the Iact GLBs need to cycle for a given iact_x_size.
   wire [24-1:0] fsm_psum_limit;                          // Total fsm_psum_cycle count before SEND_PSUM_TO_IACT returns to PSUM_IDLE.
   wire [$clog2(CLUSTERS+1)-1:0] cluster_per_conv_cycle;// Amount of clusters, that are written IACTs in parallel 
 
@@ -429,7 +428,6 @@ reg [1023:0] fst_path;
   wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] iact_write_inc_1;
   wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] iact_write_inc_2;
   wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] iact_write_inc_3;
-  wire [ 9:0] pagu_wght_limit;
   wire [LIMIT_SIZE_PSUM-1:0]psum_pagu_cs_limit_0;
   wire [LIMIT_SIZE_PSUM-1:0]psum_pagu_cs_limit_1;
   wire [LIMIT_SIZE_PSUM-1:0]psum_pagu_cs_limit_2;
@@ -467,11 +465,8 @@ reg [1023:0] fst_path;
   reg          buffer_select;       // Legacy / unused; choose_iact_buffer is the active double-buffer selector.
   reg [8-1:0]  buffer_addr_upper_limit; // Index of the cell just past the upper edge of the active write window (mod IACT_RAM_CELLS).
   reg [8-1:0]  buffer_addr_lower_limit; // Index of the first cell in the active write window (mod IACT_RAM_CELLS).
-  wire [8-1:0] limit_increase;            // How many cells the active window advances per y-line step.
   wire [8-1:0] initial_upper_limit;       // Initial amount of Iact Clusters, that change in the first iteration
   reg [8-1:0]  limit_increase_reg;         // How many cells the active window advances per y-line step in the psum to iact operation.
-  wire [9:0]   lower_bound;
-  wire [9:0]   upper_bound;
   wire [4-1:0] overhang_discrepancy;       // Fractional part of (cells_per_line); accumulated to detect when an extra cell (+overhang) is needed.
   reg [4-1:0]  overhang_counter;           // Running total of fractional increments; generates overhang pulse when >= MAX_CHANNELS_IACT_GLB*4.
   reg          overhang;                   // Extra +1 added to upper_limit in the current step when overhang_counter wraps.
@@ -563,7 +558,6 @@ reg [1023:0] fst_path;
   reg iact_converter_en_cfg_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];        // Pulse: latch iact_converter_params_reg into the converter's internal registers.
   reg iact_converter_en_store_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];      // Pulse: run one store step inside the converter (reads from shared buffer, writes to internal FIFO).
   reg iact_converter_en_enc_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];        // Pulse: run one encode step (outputs one word to the iact GLB interface).
-  wire [7:0] x_lines_reg;                                                       // Number of x-lines per iact pass (from dma_storage); forwarded to iact_stream_constructor.
   reg send_data_reg;                                                             // One-cycle pulse that triggers the data-flow process to begin streaming to OpenEye_Parallel.
   // Shared FC activation banks deliver PE rows one after another. Hold the
   // compute pulse until the last row has written its input SPad.
@@ -609,7 +603,6 @@ reg [1023:0] fst_path;
   wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] iact_buffer_words_per_write;          // Words written per cycle into iact buffer per writing cycle
   wire [11:0] iact_x_pos_inc;
   wire [7:0] iact_words_per_compute;
-  wire [7:0] iact_converter_buffer_addr_max_cycles; // Maximum value of iact_converter_buffer_addr_cycles (from dma_storage).
   reg [12:0] iact_converter_cycles;                  // Current y-line counter [0..iact_converter_max_cycles-1]; drives the sliding window advancement.
   reg [7:0] iact_converter_buffer_addr_cycles;      // Sub-counter [0..iact_converter_buffer_addr_max_cycles-1]; controls how often the buffer address advances.
 
@@ -663,7 +656,6 @@ reg [1023:0] fst_path;
 
   wire [ 7:0] needed_wght_cycles;                                           // Weight cycling period (from dma_storage); how many iact batches share the same weights.
   wire [19:0] fc_size_reg;                                                  // FC-layer input size (from dma_storage).
-  wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] needed_iact_buffer_words; // Words required in the iact stream constructor's internal buffer (from dma_storage).
 
   //Output Registers for counting and delaying output (AXI Stream)
 
@@ -2810,14 +2802,12 @@ end
         .kernel_per_pe_cluster_reg(kernel_per_pe_cluster_reg),
         .kernel_size_x(kernel_size_x),
         .kernel_size_y(kernel_size_y),
-        .x_lines_reg(x_lines_reg),
         .needed_wght_cycles(needed_wght_cycles),
         .needed_cycles(needed_cycles),
         .trans_cycles_iact(trans_cycles_iact),
         .trans_cycles_wght(trans_cycles_wght),
         .trans_cycles_psum(trans_cycles_psum),
         .iact_glb_writing_cycles(iact_glb_writing_cycles),
-        .iact_converter_buffer_addr_max_cycles(iact_converter_buffer_addr_max_cycles),
         .iact_channels_per_pe(iact_channels_per_pe),
         .channel_div_trans(channel_div_trans),
         .fc_size_reg(fc_size_reg),
@@ -2849,13 +2839,8 @@ end
         .needed_iact_cycles_reg(needed_iact_cycles_reg),
         .wght_addr_len_reg(wght_addr_len_reg),
         .send_data_out(send_data_out),
-        .needed_iact_buffer_words(needed_iact_buffer_words),
         .iact_x_line_repetitions_reg(iact_x_line_repetitions),
-        .buffer_cycles_for_x_iact(buffer_cycles_for_x_iact),
         .start_param_array(start_param_array),
-        .limit_increase(limit_increase),
-        .lower_bound(lower_bound),
-        .upper_bound(upper_bound),
         .initial_upper_limit(initial_upper_limit),
         .iteration_for_kernels(iteration_for_kernels),
         .fsm_psum_limit(fsm_psum_limit),
@@ -2885,7 +2870,6 @@ end
         .iact_write_inc_1(iact_write_inc_1),
         .iact_write_inc_2(iact_write_inc_2),
         .iact_write_inc_3(iact_write_inc_3),
-        .pagu_wght_limit(pagu_wght_limit),
         .psum_pagu_cs_limit_0(psum_pagu_cs_limit_0),
         .psum_pagu_cs_limit_1(psum_pagu_cs_limit_1),
         .psum_pagu_cs_limit_2(psum_pagu_cs_limit_2),

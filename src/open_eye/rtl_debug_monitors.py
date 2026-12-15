@@ -1254,7 +1254,6 @@ async def dump_convert_iact_limits(ptp, dut, oep):
         "iact_size_y",
         "iact_x_per_cluster",
         "iact_values_per_cluster_transmit",
-        "needed_iact_buffer_words",
         "iact_words_per_compute",
         "fully_connected_layer",
     )

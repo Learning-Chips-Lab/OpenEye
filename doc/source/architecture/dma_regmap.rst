@@ -554,7 +554,7 @@ For a 10-layer network:
 Bit Utilization
 ~~~~~~~~~~~~~~~~
 
-Since the parameters form one gapless stream, only the end of the last word is unused. Example: 2x2 clusters with ``BRANCHES=2``, ``STRIDE_ENABLED=1``, ``BUFFER_WIDTH_IACT=17``, ``BUFFER_WIDTH_PSUM=19`` and ``BUFFER_WIDTH_WGHT=19`` need 20 words with 64-bit DMA and 39 words with 32-bit DMA.
+Since the parameters form one gapless stream, only the end of the last word is unused. Example: 2x2 clusters with ``BRANCHES=2``, ``STRIDE_ENABLED=1``, ``BUFFER_WIDTH_IACT=17``, ``BUFFER_WIDTH_PSUM=19`` and ``BUFFER_WIDTH_WGHT=19`` need 18 words with 64-bit DMA and 36 words with 32-bit DMA.
 
 Timing Analysis
 ~~~~~~~~~~~~~~~

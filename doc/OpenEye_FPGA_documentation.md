@@ -374,11 +374,8 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `iact_channels_per_pe_next_layer[3:0]` | Channel count for next layer |
 | `needed_psum_storage_cycles_reg[7:0]` | PSUM buffer passes |
 | `fc_size_reg[11:0]` | FC layer input length |
-| `iact_needed_cycles[10:0]` | Iact streaming cycle count |
 | `output_cycles[7:0]` | Output buffer read cycles |
-| `needed_iact_buffer_words_reg` | Words in iact stream buffer |
 | `add_up[2:0]` | Extra overlap columns |
-| `iact_converter_buffer_addr_max_cycles[7:0]` | Max address cycles in iact converter |
 | `choose_iact_buffer_input/output` | Double-buffer selector |
 
 ### 5.3 Hyperparameter Registers (set by main FSM)

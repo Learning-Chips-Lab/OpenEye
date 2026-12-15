@@ -110,7 +110,6 @@ class LayerParameters:
 
         # === Data Transmission Parameters ===
         self.needed_Iact_writes = 0
-        self.needed_iact_buffer_words = 0
         self.cont_iact_channels_glb = 2
 
         # === Miscellaneous Calculation Parameters ===
@@ -172,8 +171,6 @@ class LayerParameters:
         self.store_in_psum = 0
         self.limit_increase = 0
         self.limit_increase_mod = 0
-        self.lower_bound = 0
-        self.upper_bound = 0
         self.iteration_for_kernels = 1
         self.needed_wght_cycles = 1
         self.fsm_psum_limit = 1
@@ -199,7 +196,6 @@ class LayerParameters:
         self.skipIact = 0
         self.skipWght = 0
         self.skipPsum = 0
-        self.iact_stream_cycles = 1
 
         # === Computing Matrix and Mode ===
         self.computing_mx = 0
@@ -216,8 +212,6 @@ class LayerParameters:
         self.channel_div_trans = 0
 
         # === FPGA-Specific Parameters ===
-        self.iact_converter_buffer_addr_max_cycles = 0
-        self.iact_x_lines = 3
         self.quantize = [[0, 0] for _ in range(params.QUANT_AMOUNT)]
         self.offset = [0] * params.QUANT_AMOUNT
         self.quant_factors_exceeded = False  # more different factors than QUANT_AMOUNT
@@ -242,7 +236,6 @@ class LayerParameters:
         self.iact_write_inc_1 = 0
         self.iact_write_inc_2 = 0
         self.iact_write_inc_3 = 0
-        self.pagu_wght_limit = 0
         self.psum_pagu_cs_limit = [0, 0, 0, 0, 0, 0]
         self.psum_pagu_cs_inc = [0, 0, 0, 0, 0, 0]
         self.psum_pagu_loop_limit = [0, 0, 0, 0, 0, 0]
@@ -764,11 +757,6 @@ class LayerParameters:
 
         self.needed_iact_transmissions = self.iact_transmissions_pe * self.iact_transmissions_glb
 
-    def calculate_fpga_parameters(self, params):
-        """Calculate FPGA-specific timing and activation line buffering parameters."""
-        self.iact_x_lines = self.kernel_size[1] + self.iact_size_y - 1
-        self.iact_converter_buffer_addr_max_cycles = self.channel_div_trans * self.needed_Iact_writes
-
     def get_pagu_values(self, params):
         """Configure Programmable Address Generation Unit (PAGU) limits and increments."""
         is_depthwise = "depthwise" in self.layer_name
@@ -808,13 +796,6 @@ class LayerParameters:
         self.iact_write_inc_1 = 1
         self.iact_write_inc_2 = math.ceil(self.iact_buffer_words_per_write / self.diff_iact_layer)
         self.iact_write_inc_3 = 0
-
-        # === WGHT PAGU ===
-        self.pagu_wght_limit = (
-            int((self.iact_x_add_up % params.NUM_GLB_PSUM) + self.iact_x_add_up)
-            * self.different_kernels_per_calculation
-            * self.used_Y_cluster
-        )
 
         self._set_psum_pagu(params)
 
@@ -930,14 +911,6 @@ class LayerParameters:
         self.calculate_used_channels(params)
         self.used_iact_addr_per_PE = self.used_channels
 
-        self.iact_stream_cycles = math.ceil(
-            self.input_shape[1]
-            * self.input_shape[2]
-            * self.input_shape[3]
-            / params.IACT_RAM_CELLS
-            / (params.DMA_BITWIDTH // params.IACT_Bitwidth)
-        )
-
         self.diff_iact_layer = math.ceil(self.input_shape[3] / self.used_channels)
         if not is_depthwise:
             # Channels the hardware processes: always full groups of used_channels.
@@ -993,12 +966,6 @@ class LayerParameters:
         self.psum_storage_cycles = self.diff_iact_layer
         self.buffer_cycles_for_x_iact = 1
 
-        self.needed_iact_buffer_words = (
-            self.iact_x_line_repetitions
-            * self.needed_Iact_writes
-            * math.ceil(self.channel_div_trans * (self.kernel_size[1] + self.iact_size_y - self.strideY))
-            * 2
-        )
         self.start_param_array = (1 << (params.Clusters_X * params.Clusters_Y * params.NUM_GLB_IACT)) - 1
 
         if self.used_channels == 1:
@@ -1082,9 +1049,6 @@ class LayerParameters:
         self.iact_x_pos_inc = self.strideX * (params.NUM_GLB_PSUM * (self.Y_Cluster_Packages * params.Clusters_X))
         self.iact_words_per_compute = ((self.needed_Iact_writes * self.kernel_size[1]) * self.used_channels) + 1
 
-        self.lower_bound = (self.padding_y * self.buffer_cycles_for_x_iact * self.iact_x_line_repetitions) - 1
-        self.upper_bound = (self.padding_y + self.iact_size_y) * self.buffer_cycles_for_x_iact * self.iact_x_line_repetitions
-
         self.output_cycles = (
             math.ceil(self.calc_Y / self.strideY) * self.iact_x_line_repetitions / self.different_kernels_per_calculation
         )
@@ -1098,7 +1062,6 @@ class LayerParameters:
         # === Phase 9: Finalize calculations ===
         self.calculate_transmission_cycles(params)
         self.calculate_needed_refreshes_mx(params)
-        self.calculate_fpga_parameters(params)
         self.get_pagu_values(params)
         if not is_depthwise or self._wants_quantized_output(params):
             self._set_quantized_readout(params)
@@ -1493,8 +1456,6 @@ class LayerParameters:
         self.used_Y_cluster = params.Clusters_Y
         self.used_X_cluster = 1
         self.kernel_per_pe_cluster = 1
-        self.needed_iact_buffer_words = math.ceil(self.used_iact_per_PE / 2) - 1
-        self.iact_converter_buffer_addr_max_cycles = self.needed_iact_buffer_words
 
         # Dense layers activate PE[0] along X in each PE row
         self.computing_mx = [
@@ -1549,8 +1510,6 @@ class LayerParameters:
             * 3
         )
         self.trans_cycles_psum = self.used_psum_per_PE * params.Clusters_X
-        self.lower_bound = (self.padding_y * self.buffer_cycles_for_x_iact * self.iact_x_line_repetitions) - 1
-        self.upper_bound = (self.padding_y + self.iact_size_y) * self.buffer_cycles_for_x_iact * self.iact_x_line_repetitions
         self.overhang_discrepancy = (self.used_channels * params.NUM_GLB_WGHT) % (params.MAX_CHANNELS_IACT_GLB * 4)
         self.psum_output_words = self.output_cycles * self.used_psum_per_PE * params.Clusters_X
         self.iact_x_pos_inc = math.ceil(params.NUM_GLB_WGHT * self.used_iact_per_PE / 2) * params.Clusters_Y

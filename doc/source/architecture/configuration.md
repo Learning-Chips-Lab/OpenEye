@@ -96,84 +96,40 @@ The hardware requires precise register configuration transmitted as a sequence o
 
 #### Key Parameters
 
-| Parameter | Bitwidth | AXI Word | Bit Position | Description |
-|-----------|----------|----------|--------------|-------------|
-| wght_cycles_reg | 8 | 0 | 0-7 | Weight transmission cycles needed |
-| stride_x_reg | 3 | 0 | 8-10 | Horizontal stride (1-8) |
-| stride_y_reg | 3 | 0 | 11-13 | Vertical stride (1-8) |
-| skipIact_reg | 1 | 0 | 14 | Skip input activation loading |
-| skipWght_reg | 1 | 0 | 15 | Skip weight loading |
-| skipPsum_reg | 1 | 0 | 16 | Skip partial sum loading |
-| psum_delay_reg | 4 | 0 | 17-20 | Pipeline delay for psums |
-| kernel_per_pe_cluster_reg | 4 | 0 | 21-24 | Kernels per cluster |
-| kernel_size | 4 | 0 | 25-28 | Kernel size (2-7) |
-| x_lines_reg | 8 | 0 | 29-36 | Number of X lines |
-| needed_wght_cycles_reg | 8 | 0 | 37-44 | Weight computation cycles |
-| needed_cycles_reg | 18 | 0 | 45-62 | Total computation cycles |
-| iact_converter_buffer_addr_max_cycles | 8 | 1 | 0-7 | Iact buffer addressing cycles |
-| iact_channels_per_pe | 8 | 1 | 8-15 | Channels per PE |
-| iact_size_y | 8 | 1 | 16-23 | Input height |
-| iact_size_x | 8 | 1 | 24-31 | Input width |
-| iact_needed_cycles | 11 | 1 | 32-42 | Iact computation cycles |
-| choose_iact_buffer_output | 1 | 1 | 63 | Output buffer selection |
-| needed_iact_buffer_words_reg | 13 | 3 | 0-12 | Iact buffer word count |
-| add_up_reg | 2 | 3 | 13-14 | Accumulation mode |
+| Parameter | Bitwidth | Description |
+|-----------|----------|-------------|
+| wght_cycles_reg | 8 | Weight transmission cycles needed |
+| stride_x_reg | 3 | Horizontal stride (1-8) |
+| stride_y_reg | 3 | Vertical stride (1-8) |
+| skipIact_reg | 1 | Skip input activation loading |
+| skipWght_reg | 1 | Skip weight loading |
+| skipPsum_reg | 1 | Skip partial sum loading |
+| psum_delay_reg | 4 | Pipeline delay for psums |
+| kernel_per_pe_cluster_reg | 4 | Kernels per cluster |
+| kernel_size | 4 | Kernel size (2-7) |
+| needed_wght_cycles_reg | 8 | Weight computation cycles |
+| needed_cycles_reg | 18 | Total computation cycles |
+| iact_channels_per_pe | 8 | Channels per PE |
+| iact_size_y | 8 | Input height |
+| iact_size_x | 8 | Input width |
+| choose_iact_buffer_output | 1 | Output buffer selection |
+| add_up_reg | 2 | Accumulation mode |
 
 #### Transmission Structure
 
-Configuration is transmitted as 4 consecutive 64-bit AXI words:
-
-```
-Transmission 0: Control Parameters (stride, skip flags, cycles)
-  Bits [0-62]:   Control registers
-  Bits [63]:     Reserved
-
-Transmission 1: Input Activation Configuration
-  Bits [0-15]:   Buffer addressing parameters
-  Bits [16-31]:  Input dimensions
-  Bits [32-62]:  Timing and routing information
-  Bit [63]:      Mode selection
-
-Transmission 2: Layer Parameters and Output Control
-  Bits [0]:      Output buffer selection
-  Bits [1-46]:   Channel and storage parameters
-  Bits [47-50]:  Iact/weight address lengths
-  Bits [51]:     Output data valid signal
-  Bits [52-63]:  Reserved
-
-Transmission 3: Advanced Parameters
-  Bits [0-12]:   Buffer word count
-  Bits [13-14]:  Accumulation mode
-  Bits [15-63]:  Reserved
-```
+All registers form one bit stream in the order of `test/cocotb_fpga/regmap.yaml`. It has no gaps and is cut into DMA words, so a register may span two words. Registers of features that the hardware does not have are not sent. The number of words depends on the configuration, see {ref}`dma_regmap`.
 
 #### Register Packing Implementation
 
 ```python
 def pack_registers(values):
-    """
-    Pack register values into 4 DMA words according to the register map.
-
-    Args:
-        values: Dictionary of register names to values
-
-    Returns:
-        List of 4 64-bit integers ready for AXI transmission
-    """
-    words = [0] * 4  # Create 4 words
-
-    for register in REGISTERS:  # REGISTERS is the register definition list
-        reg_value = values[register['name']]
-        bit_mask = (1 << register['width']) - 1
-
-        # Mask value to register width and shift to position
-        masked_value = reg_value & bit_mask
-        shifted_value = masked_value << register['pos']
-
-        # OR into correct transmission word
-        words[register['trans']] |= shifted_value
-
-    return words
+    """Pack register values into DMA words according to the register map."""
+    stream = 0
+    for reg in REGISTERS:  # REGISTERS is the register definition list
+        mask = (1 << reg['width']) - 1
+        stream |= (values.get(reg['name'], 0) & mask) << reg['pos']
+    word_mask = (1 << DMA_BITWIDTH) - 1
+    return [(stream >> (i * DMA_BITWIDTH)) & word_mask for i in range(TRANSMISSIONS)]
 ```
 
 Example:
