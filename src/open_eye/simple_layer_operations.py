@@ -57,22 +57,28 @@ def flat(dram, layer, layer_number):
 
 
 def _quantize_array(values, mult: int, shift_bits: int) -> np.ndarray:
-    """Apply fixed-point multiplier and floor bit-shift to an integer array."""
+    """Apply fixed-point multiplier and floor bit-shift to an integer array, saturated to INT8."""
     arr = np.asarray(values, dtype=np.int64)
     scaled = arr * int(mult)
     if shift_bits >= 0:
-        return scaled >> int(shift_bits)
-    return np.floor(scaled / (2.0 ** int(shift_bits))).astype(np.int64)
+        scaled = scaled >> int(shift_bits)
+    else:
+        scaled = scaled << -int(shift_bits)
+    return np.clip(scaled, -128, 127)
 
 
 def quantize_dict(calculated_results, layer_parameters):
-    """Quantize per-filter feature maps using each filter's (multiplier, shift) pair."""
+    """Quantize per-filter feature maps using each filter's (multiplier, shift) pair.
+
+    Filters beyond QUANT_AMOUNT reuse the factors from the start, like the hardware.
+    """
+    amount = len(layer_parameters.quantize)
     if isinstance(calculated_results, dict):
         return {
             f: _quantize_array(
                 matrix,
-                int(layer_parameters.quantize[f][0]),
-                int(layer_parameters.quantize[f][1]),
+                int(layer_parameters.quantize[f % amount][0]),
+                int(layer_parameters.quantize[f % amount][1]),
             ).tolist()
             for f, matrix in calculated_results.items()
         }
@@ -82,7 +88,7 @@ def quantize_dict(calculated_results, layer_parameters):
     for f in range(arr.shape[0]):
         out[f] = _quantize_array(
             arr[f],
-            int(layer_parameters.quantize[f][0]),
-            int(layer_parameters.quantize[f][1]),
+            int(layer_parameters.quantize[f % amount][0]),
+            int(layer_parameters.quantize[f % amount][1]),
         )
     return out.tolist()

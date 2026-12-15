@@ -95,6 +95,7 @@ from open_eye.rtl_pe_checkers import (
 from open_eye.rtl_stream_checkers import (
     _compare_stream_spatial,
     check_fc_activation_writes,
+    compare_quantized_output,
     compare_stream_Conv,
     compare_stream_Dense,
     compare_stream_Dw,

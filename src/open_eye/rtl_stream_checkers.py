@@ -12,9 +12,9 @@ import random
 
 import cocotb
 import numpy as np
-from cocotb.triggers import RisingEdge, Timer
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
-from open_eye.rtl_buffer_utils import _signed, dump_iact_path, dump_psum_buffers
+from open_eye.rtl_buffer_utils import _iact_buffer_words, _signed, dump_iact_path, dump_psum_buffers
 from open_eye.rtl_debug_monitors import (
     dump_compute_mask,
     dump_pe_iact_config,
@@ -297,6 +297,78 @@ async def compare_stream_Dw(
         rel_layers,
         x_wrap_limit=layer_parameters.iact_size_x,
     )
+
+
+def quantized_output_words(oep, layer_params, quantized_results):
+    """Expected DMA words of a quantized layer output as bit strings: layout of the iact buffer.
+
+    Bytes without a filter (second half of the last pair for an odd filter count, end of the
+    last word) are undefined and marked with '-'.
+    """
+    if isinstance(quantized_results, dict):
+        quantized_results = [quantized_results[f] for f in range(len(quantized_results))]
+    results = np.asarray(quantized_results)
+    values = np.asarray(_iact_buffer_words(oep, layer_params, results))
+    used = np.asarray(_iact_buffer_words(oep, layer_params, np.ones_like(results)))
+    per_word = oep.DMA_BITWIDTH // 8
+    cells = [format(int(v) & 0xFF, "08b") if u else "-" * 8 for v, u in zip(values, used)]
+    cells += ["-" * 8] * (-len(cells) % per_word)
+    return ["".join(reversed(cells[i : i + per_word])) for i in range(0, len(cells), per_word)]
+
+
+async def compare_quantized_output(dut, oep, layer_params, quantized_results):
+    """Receive the quantized layer output until last_data_o and compare every word.
+
+    OPENEYE_READY_PERCENT (default 100) is the probability that the host takes a word in a
+    cycle. A word that is not taken must stay unchanged. Returns True if all words match.
+    """
+    expected = quantized_output_words(oep, layer_params, quantized_results)
+    ready_percent = int(os.environ.get("OPENEYE_READY_PERCENT") or 100)
+    received = []
+    pending = None
+    cycles = 0
+    finished = False
+    while not finished:
+        await FallingEdge(dut.clk_i)
+        ready = random.randrange(100) < ready_percent
+        dut.ready_dma_i.value = int(ready)
+        await ReadOnly()
+        if received:
+            cycles += 1
+        if dut.enable_dma_o.value != 1:
+            assert pending is None, f"quantized output: word {len(received)} withdrawn before it was taken"
+            continue
+        word = (str(dut.data_dma_o.value), int(dut.last_data_o.value))
+        assert pending in (None, word), f"quantized output: word {len(received)} changed before it was taken"
+        pending = None if ready else word
+        if ready:
+            received.append(word[0])
+            finished = bool(word[1])
+            assert len(received) <= len(expected), f"quantized output: more than {len(expected)} words"
+
+    # The accelerator must be ready for the next layer and must not send anything else.
+    for _ in range(64):
+        await FallingEdge(dut.clk_i)
+        dut.ready_dma_i.value = 1
+        await ReadOnly()
+        assert dut.enable_dma_o.value != 1, "quantized output: word after last_data_o"
+    assert dut.fsm_current_state.value == 1, "quantized output: main FSM did not return to GET_PARAMETERS"
+    await FallingEdge(dut.clk_i)
+
+    wrong = [
+        i for i, (word, ref) in enumerate(zip(received, expected))
+        if any(r not in ("-", w) for w, r in zip(word, ref))
+    ]
+    for i in wrong[:16]:
+        logger.error("quantized output word %d: expected %s, got %s", i, expected[i], received[i])
+    values = np.concatenate([np.ravel(v) for v in (
+        quantized_results.values() if isinstance(quantized_results, dict) else quantized_results)])
+    logger.info(
+        "Quantized output: %d of %d words received in %d cycles, %d wrong, %d of %d values saturated",
+        len(received), len(expected), cycles + 1, len(wrong),
+        int(np.isin(values, (-128, 127)).sum()), values.size,
+    )
+    return not wrong and len(received) == len(expected)
 
 
 async def check_fc_activation_writes(dut, params, layer, activations):

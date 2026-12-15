@@ -10,13 +10,15 @@
 //
 // Pipelined version of quantization_unit. Computes:
 //
-//   quantized_value = (quant_mant * (psum_data + quant_offset)) >>> shift
+//   quantized_value = clamp((quant_mant * (psum_data + quant_offset)) >>> shift)
 //
 // over 3 clock cycles instead of one big combinational path:
 //
 //   Stage 1 (S1): register inputs, compute (psum_data + quant_offset)
 //   Stage 2 (S2): register sum, compute multiplication with quant_mant
-//   Stage 3 (S3): register product, apply arithmetic right-shift -> output
+//   Stage 3 (S3): register product, arithmetic right-shift, clamp to OUT_WIDTH -> output
+//
+// en_i = 0 freezes all stages.
 //
 // Splitting add / multiply / shift into separate stages shortens the
 // critical path (helpful once TRANS_WORDS instances run in parallel)
@@ -34,6 +36,7 @@ module quantization_unit #(
 ) (
     input  wire                           clk_i,
     input  wire                           rst_n,          // asynchronous, active-low reset
+    input  wire                           en_i,           // 0: hold all pipeline stages
 
     input  wire signed [MANT_WIDTH-1:0]   quant_mant,      // quantization multiplier (per filter)
     input  wire signed [PSUM_WIDTH-1:0]   psum_data,       // raw accumulated PSUM word
@@ -60,7 +63,7 @@ module quantization_unit #(
             sum_s1   <= {SUM_WIDTH{1'b0}};
             mant_s1  <= {MANT_WIDTH{1'b0}};
             shift_s1 <= {SHIFT_WIDTH{1'b0}};
-        end else begin
+        end else if (en_i) begin
             sum_s1   <= psum_data + quant_offset;
             mant_s1  <= quant_mant;
             shift_s1 <= current_shift;
@@ -79,20 +82,24 @@ module quantization_unit #(
             prod_s2  <= {PROD_WIDTH{1'b0}};
             shift_s2 <= {SHIFT_WIDTH{1'b0}};
             valid_s2 <= 1'b0;
-        end else begin
+        end else if (en_i) begin
             prod_s2  <= mant_s1 * sum_s1;
             shift_s2 <= shift_s1;
         end
     end
 
     // ---------------------------------------------------------------
-    // Stage 3: quantized_value = prod_s2 >>> shift_s2
+    // Stage 3: quantized_value = clamp(prod_s2 >>> shift_s2)
     // ---------------------------------------------------------------
+    wire signed [PROD_WIDTH-1:0] shifted = prod_s2 >>> shift_s2;
+    // The value fits if all bits above the output sign bit equal the sign.
+    wire fits = (shifted[PROD_WIDTH-1:OUT_WIDTH-1] == {(PROD_WIDTH-OUT_WIDTH+1){shifted[PROD_WIDTH-1]}});
+
     always @(posedge clk_i or negedge rst_n) begin
         if (!rst_n) begin
             quantized_value <= {OUT_WIDTH{1'b0}};
-        end else begin
-            quantized_value <= prod_s2 >>> shift_s2;
+        end else if (en_i) begin
+            quantized_value <= fits ? shifted[OUT_WIDTH-1:0] : {shifted[PROD_WIDTH-1], {(OUT_WIDTH-1){!shifted[PROD_WIDTH-1]}}};
         end
     end
 

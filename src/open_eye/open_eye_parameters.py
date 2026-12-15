@@ -213,6 +213,8 @@ class OpenEyeParameters(object):
             self.QUANT_AMOUNT = int(os.getenv("QUANT_AMOUNT"))
         except:
             self.QUANT_AMOUNT = 1024  
+        # Send the output of the last layer quantized (8 bit) instead of as psums
+        self.QUANTIZE_OUTPUT = int(os.getenv("QUANTIZE_OUTPUT") or 0)
         # Number of parallel rewrites to next layer
         try:
             self.TRANS_WORDS = int(os.getenv("TRANS_WORDS"))

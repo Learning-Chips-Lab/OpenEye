@@ -108,3 +108,5 @@ registers:
   - {name: concat_limit, width: 16}
   - {name: psum_addr_start, width: int(BUFFER_WIDTH_PSUM)}
   - {name: psum_addr_skip, width: int(BUFFER_WIDTH_PSUM)}
+  - {name: quantize_output, width: 1}
+  - {name: quant_filter_cycles, width: int(LIMIT_SIZE_PSUM)}

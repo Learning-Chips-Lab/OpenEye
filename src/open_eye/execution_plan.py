@@ -424,6 +424,8 @@ def precompute_model_artifacts(
 
         quantized_results = calculated_results
         target_slots: list[tuple[str, int]] = []
+        if lpar.quantize_output:
+            quantized_results = slo.quantize_dict(calculated_results, lpar)
         if ("input" not in layer_name) and not is_output_layer:
             if (
                 "pooling" not in layer_name

@@ -28,6 +28,7 @@ Typical Usage:
 
 import copy
 import math
+import os
 import logging
 
 import numpy as np
@@ -73,6 +74,8 @@ class LayerParameters:
         self.filter_sets = None  # (first filter set, sets) of this transmission, None for a whole layer
         self.psum_addr_start = 0  # first psum buffer address of this transmission
         self.psum_addr_skip = 0  # psum addresses of other transmissions after each run through the filter sets
+        self.quantize_output = 0  # 1: the layer output is sent to the host quantized (8 bit) instead of as psums
+        self.quant_filter_cycles = 0  # psum read cycles per filter pair during quantization, 0: one factor for all
         self.psum_buffer_rows = 0  # output rows held by the psum buffer (whole layer, also for a tile)
 
         # === PE Allocation Parameters ===
@@ -211,6 +214,7 @@ class LayerParameters:
         self.iact_x_lines = 3
         self.quantize = [[0, 0] for _ in range(params.QUANT_AMOUNT)]
         self.offset = [0] * params.QUANT_AMOUNT
+        self.quant_factors_exceeded = False  # more different factors than QUANT_AMOUNT
 
         # === Programmable Address Generation Unit ===
         self.iact_read_limit_0 = 0
@@ -320,6 +324,11 @@ class LayerParameters:
             elif kernels >= 4:
                 kernels = 4 * (kernels // 4)
             self.different_kernels_per_calculation = min(kernels, math.ceil(self.filters / 4))
+            if self.different_kernels_per_calculation == 3 and (
+                self.rel_layers["Next_Layer"][self.layer_name] or self._wants_quantized_output(params)
+            ):
+                # The quantizers read filter pairs, the PAGU cannot pair up 3 kernels.
+                self.different_kernels_per_calculation = 2
             # Currently disabled - process one Y line at a time
 
     def calculate_used_Y_cluster(self, params):
@@ -502,6 +511,9 @@ class LayerParameters:
             for f in range(num_q):
                 self.quantize[f][0] = q_factors[f][0]
                 self.quantize[f][1] = q_factors[f][1]
+            self.quant_factors_exceeded = any(
+                tuple(q_factors[f][:2]) != tuple(q_factors[f % num_q][:2]) for f in range(self.filters)
+            )
         else:
             is_depthwise = "depthwise" in self.layer_name
             if is_depthwise:
@@ -511,8 +523,58 @@ class LayerParameters:
 
             default_shift = self._compute_dynamic_shift(num_macs)
             for f in range(num_q):
-                self.quantize[f][0] = 1
-                self.quantize[f][1] = default_shift
+                self.quantize[f] = self._default_quantization(f, default_shift)
+
+    def _default_quantization(self, f, shift):
+        """[factor, shift] of filter f for layers without own factors.
+
+        OPENEYE_VARY_QUANT gives every filter another factor (0.5 to 8) to test the assignment
+        of the factors to the filters and the saturation.
+        """
+        if not os.environ.get("OPENEYE_VARY_QUANT") or ("depthwise" in self.layer_name and self.rel_layers["Next_Layer"][self.layer_name]):
+            return [1, shift]
+        factor = 0.5 + 7.5 * ((f * 5) % 16) / 15
+        return [int(factor * (1 << 16)) + f, shift + 16]
+
+    def _wants_quantized_output(self, params):
+        """Whether this layer sends its results to the host and does that quantized."""
+        if not (params.SERIAL and params.QUANTIZE_OUTPUT) or self.rel_layers["Next_Layer"][self.layer_name]:
+            return False
+        if max(self.strideX, self.strideY) > 1:
+            raise ValueError("QUANTIZE_OUTPUT is not supported for strides > 1 yet.")
+        return True
+
+    def _set_quantized_readout(self, params):
+        """Read-out of the psum buffer through the quantizers (next layer or quantized output).
+
+        The PAGU reads one filter pair after the other, so the factor changes after
+        quant_filter_cycles cycles. The results have the layout of the iact buffer.
+        """
+        to_next_layer = bool(self.rel_layers["Next_Layer"][self.layer_name])
+        self.quantize_output = int(self._wants_quantized_output(params))
+        if not (to_next_layer or self.quantize_output):
+            return
+
+        if self.fully_connected:
+            self.quant_filter_cycles = 2
+            self.fsm_psum_limit = self.filters + 12
+            values = self.filters
+        else:
+            pairs = math.ceil(self.filters / 2)
+            self.quant_filter_cycles = 2 * self.needed_clusters * self.iact_x_line_repetitions * self.psum_size_y
+            self.fsm_psum_limit = pairs * self.quant_filter_cycles + 11
+            values = 2 * pairs * self.psum_size_x * self.psum_size_y
+
+        # Filters beyond QUANT_AMOUNT reuse the factors from the start.
+        amount = len(self.quantize)
+        if self.filters > amount and self.quant_factors_exceeded:
+            raise ValueError(
+                f"Layer '{self.layer_name}' has different quantization factors for {self.filters} filters, "
+                f"QUANT_AMOUNT={amount} is too small."
+            )
+        if self.quantize_output:
+            self.send_values_out = 0
+            self.psum_output_words = math.ceil(values * params.IACT_Bitwidth / params.DMA_BITWIDTH)
 
     def choose_iact_location(self):
         """Configure activation storage and data flow flags based on layer position."""
@@ -685,7 +747,7 @@ class LayerParameters:
     def get_pagu_values(self, params):
         """Configure Programmable Address Generation Unit (PAGU) limits and increments."""
         is_depthwise = "depthwise" in self.layer_name
-        channel_group = 4 if is_depthwise else 2
+        channel_group = 4 if is_depthwise and not self._wants_quantized_output(params) else 2
 
         # === IACT Read PAGU ===
         self.iact_read_limit_0 = (self.channel_div_trans * self.needed_Iact_writes) - 1
@@ -1001,6 +1063,8 @@ class LayerParameters:
         self.calculate_needed_refreshes_mx(params)
         self.calculate_fpga_parameters(params)
         self.get_pagu_values(params)
+        if not is_depthwise or self._wants_quantized_output(params):
+            self._set_quantized_readout(params)
         if self.tile is None:
             self._split_into_tiles(
                 params,
@@ -1164,6 +1228,7 @@ class LayerParameters:
                 "fsm_psum_limit",
                 "output_cycles",
                 "psum_output_words",
+                "quant_filter_cycles",
                 "psum_pagu_cs_limit",
                 "psum_pagu_cs_inc",
                 "psum_pagu_loop_limit",
@@ -1185,6 +1250,7 @@ class LayerParameters:
             tile.skipPsum = int(index > 0)
             if index < len(order) - 1:
                 tile.send_values_out = 0
+                tile.quantize_output = 0
                 tile.store_in_psum = 1
                 # The buffer half switches to the output half after a pass; the next tile needs the input half.
                 tile.choose_iact_storage_output = tile.choose_iact_storage_input
@@ -1219,11 +1285,13 @@ class LayerParameters:
             for f in range(num_q):
                 self.quantize[f][0] = q_factors[f][0]
                 self.quantize[f][1] = q_factors[f][1]
+            self.quant_factors_exceeded = any(
+                tuple(q_factors[f][:2]) != tuple(q_factors[f % num_q][:2]) for f in range(self.filters)
+            )
         else:
             default_shift = self._compute_dynamic_shift(self.iact_size_x)
             for f in range(num_q):
-                self.quantize[f][0] = 1
-                self.quantize[f][1] = default_shift
+                self.quantize[f] = self._default_quantization(f, default_shift)
 
         self.fully_connected = 1
         if getattr(params, "DATAFLOW", "row_stationary") == "output_stationary":
@@ -1365,6 +1433,7 @@ class LayerParameters:
         self.overhang_discrepancy = (self.used_channels * params.NUM_GLB_WGHT) % (params.MAX_CHANNELS_IACT_GLB * 4)
         self.psum_output_words = self.output_cycles * self.used_psum_per_PE * params.Clusters_X
         self.iact_x_pos_inc = math.ceil(params.NUM_GLB_WGHT * self.used_iact_per_PE / 2) * params.Clusters_Y
+        self._set_quantized_readout(params)
         self._split_into_tiles(params)
 
         if logger.isEnabledFor(logging.DEBUG):

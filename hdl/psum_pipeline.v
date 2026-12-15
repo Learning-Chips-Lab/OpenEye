@@ -72,6 +72,10 @@ module psum_pipeline #(
     input wire [BUFFER_WIDTH-1:0] psum_addr_start,
     input wire [BUFFER_WIDTH-1:0] psum_addr_skip,
     input wire       send_data_out,
+    input wire       quantize_output,                             // 1: send the quantized results to the host
+    input wire [LOOP_LIMIT_SIZE-1:0] quant_filter_cycles,         // Read cycles per filter pair, 0: one factor for all
+    input wire       packed_valid_i,                              // Quantized results from the activation packer
+    input wire [8*((TRANS_WORDS < NUM_GLB_PSUM) ? TRANS_WORDS : NUM_GLB_PSUM)-1:0] packed_data_i,
 
     input wire [8*QUANT_AMOUNT-1:0] quant_offset_flat,
     input wire [7*QUANT_AMOUNT-1:0] quant_exp_flat,
@@ -108,6 +112,7 @@ module psum_pipeline #(
     output reg [DMA_BITWIDTH-1:0] data_dma_o,
     output reg enable_dma_o,
     output reg last_data_o,
+    output wire quant_stall,
     output reg [3:0] fsm_psum_last_state,
     output reg [3:0] fsm_psum_current_state,
     output reg [CYCLE_WIDTH-1:0] fsm_psum_cycle,
@@ -185,6 +190,27 @@ module psum_pipeline #(
   reg [TRANS_BITWIDTH_PSUM-1:0] pre_quantized_value[TRANS_WORDS-1:0];
   wire [8-1:0] quant_result[TRANS_WORDS-1:0];
   reg [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_temp_reg;
+
+  // Quantized output: the results take the path to the activation buffer (psum
+  // buffer, quantizers, packer) and are sent to the host instead of being stored.
+  // While the host does not take a word, the whole path stands still.
+  localparam PACKED_WIDTH = 8 * WRITEBACK_WORDS;
+  localparam PACKED_PER_DMA_WORD = DMA_BITWIDTH / PACKED_WIDTH;
+  assign quant_stall = quantize_output & enable_dma_o & !ready_dma_i;
+  reg [7:0] packed_cnt;
+  reg [24-1:0] quant_word_cnt;
+
+  // The output register of the psum RAM cannot be stopped: keep its value of the first stalled cycle.
+  reg quant_stall_q;
+  reg [TRANS_BITWIDTH_PSUM*WRITEBACK_WORDS-1:0] psum_lanes_hold;
+  wire [TRANS_BITWIDTH_PSUM*WRITEBACK_WORDS-1:0] psum_lanes_ram =
+      psum_buffer_data_r[psum_cluster_select*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+:TRANS_BITWIDTH_PSUM*WRITEBACK_WORDS];
+  wire [TRANS_BITWIDTH_PSUM*WRITEBACK_WORDS-1:0] psum_lanes = quant_stall_q ? psum_lanes_hold : psum_lanes_ram;
+
+  // Filter of the value in pre_quantized_value: the read order alternates between the
+  // two filters of a pair and stays quant_filter_cycles cycles on a pair.
+  reg [LOOP_LIMIT_SIZE-1:0] quant_filter_cnt;
+  reg [7:0] quant_filter_pair;
   // Convolution emits PSUM_OUTPUT_WORDS tightly packed accumulator values
   // per DMA beat, with unused high DMA bits zero. Advancing by DMA_BITWIDTH
   // drops bits whenever the accumulator width is less than a DMA slot.
@@ -323,7 +349,17 @@ module psum_pipeline #(
       psum_buffer_data_temp_reg   <= 0;
       ready_dma_i_q1              <= 0;
       ready_dma_i_q2              <= 0;
+      packed_cnt                  <= 0;
+      quant_word_cnt              <= 0;
+      quant_stall_q               <= 0;
+      psum_lanes_hold             <= 0;
+      quant_filter_cnt            <= 0;
+      quant_filter_pair           <= 0;
     end else begin
+      quant_stall_q <= quant_stall;
+      if (quant_stall & !quant_stall_q) begin
+        psum_lanes_hold <= psum_lanes_ram;
+      end
       ready_dma_i_q1 <= ready_dma_i;
       ready_dma_i_q2 <= ready_dma_i_q1;
       case (fsm_psum_current_state)
@@ -331,6 +367,8 @@ module psum_pipeline #(
           psum_buffer_en_w      <= 0;
           psum_enable_i_reg     <= 0;
           current_filter        <= 0;
+          quant_filter_cnt      <= 0;
+          quant_filter_pair     <= 0;
           psum_select_cnt_0     <= 0;
           psum_select_cnt_1     <= 0;
           psum_select_cnt_2     <= 0;
@@ -776,13 +814,21 @@ module psum_pipeline #(
           end
         end
 
-        SEND_PSUM_TO_IACT: begin
+        SEND_PSUM_TO_IACT: if (!quant_stall) begin
           if (fsm_psum_cycle >= 3) begin
+            if (quant_filter_cycles != 0) begin
+              current_filter   <= quant_filter_pair + quant_filter_cnt[0];
+              quant_filter_cnt <= quant_filter_cnt + 1;
+              if (quant_filter_cnt == quant_filter_cycles - 1) begin
+                quant_filter_cnt  <= 0;
+                quant_filter_pair <= (quant_filter_pair >= QUANT_AMOUNT - 2) ? 0 : quant_filter_pair + 2;
+              end
+            end
             if (CLUSTERS != 1) begin 
               for (cc_psum = 0; cc_psum < TRANS_WORDS; cc_psum = cc_psum + 1) begin
                 if (cc_psum < WRITEBACK_WORDS)
                   if (fsm_psum_cycle < fsm_psum_limit - 8) begin
-                    pre_quantized_value[cc_psum] <= psum_buffer_data_r[psum_cluster_select*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+cc_psum*TRANS_BITWIDTH_PSUM+:TRANS_BITWIDTH_PSUM];
+                    pre_quantized_value[cc_psum] <= psum_lanes[cc_psum*TRANS_BITWIDTH_PSUM+:TRANS_BITWIDTH_PSUM];
                   end else begin
                     pre_quantized_value[cc_psum] <= 0;
                   end
@@ -828,7 +874,7 @@ module psum_pipeline #(
               for (cc_psum = 0; cc_psum < TRANS_WORDS; cc_psum = cc_psum + 1) begin
                 if (cc_psum < WRITEBACK_WORDS)
                   if (fsm_psum_cycle < fsm_psum_limit - 8) begin
-                    pre_quantized_value[cc_psum] <= psum_buffer_data_r[cc_psum*TRANS_BITWIDTH_PSUM+:TRANS_BITWIDTH_PSUM];
+                    pre_quantized_value[cc_psum] <= psum_lanes[cc_psum*TRANS_BITWIDTH_PSUM+:TRANS_BITWIDTH_PSUM];
                   end else begin
                     pre_quantized_value[cc_psum] <= 0;
                   end
@@ -895,7 +941,28 @@ module psum_pipeline #(
         default: begin
         end
       endcase
+
+      // Quantized output: collect the packed results into DMA words. The first value is in
+      // the lowest bits. What the packer flushes after the last word is ignored.
+      if (quantize_output) begin
+        if (ready_dma_i) begin
+          enable_dma_o <= 0;
+          last_data_o  <= 0;
+        end
+        if (packed_valid_i & !quant_stall & (quant_word_cnt != output_words)) begin
+          data_dma_o <= {packed_data_i, data_dma_o} >> PACKED_WIDTH;
+          packed_cnt <= packed_cnt + 1;
+          if (packed_cnt == PACKED_PER_DMA_WORD - 1) begin
+            packed_cnt     <= 0;
+            quant_word_cnt <= quant_word_cnt + 1;
+            enable_dma_o   <= 1;
+            last_data_o    <= quant_word_cnt == output_words - 1;
+          end
+        end
+      end
       if (status_reg_enable_reg) begin
+        packed_cnt                  <= 0;
+        quant_word_cnt              <= 0;
         psum_transmitted            <= 0;
         for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
           for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
@@ -942,6 +1009,7 @@ generate
     ) u_quant_unit (
         .clk_i          (clk_i),
         .rst_n          (rst_n),
+        .en_i           (!quant_stall),
         .quant_mant     (quant_mant[current_filter]),
         .psum_data      (pre_quantized_value[gi]),
         .quant_offset   (quant_offset[current_filter]),

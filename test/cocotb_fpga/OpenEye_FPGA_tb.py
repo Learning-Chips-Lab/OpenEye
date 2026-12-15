@@ -199,7 +199,13 @@ async def _execute_single_artifact(
                             result_groups=result_groups,
                         ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
 
-            if art.is_output_layer and (is_last or not is_tiled):
+            if part.quantize_output:
+                assert await rtl_test_utils.compare_quantized_output(
+                    dut, openeye_parameter, lpar, art.quantized_results
+                ), f"quantized output is wrong (layer {layer_name})"
+                if fc_write_check is not None:
+                    await fc_write_check
+            elif art.is_output_layer and (is_last or not is_tiled):
                 await cocotb.start_soon(rtl_test_utils.await_enable_signal(ptp, dut))
                 if fc_write_check is not None:
                     assert fc_write_check.done(), "FC activation RAM writes incomplete"

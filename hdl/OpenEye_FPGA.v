@@ -454,6 +454,9 @@ reg [1023:0] fst_path;
   wire [BUFFER_WIDTH_PSUM-1:0]psum_pagu_addr_inc_4;
   wire [BUFFER_WIDTH_PSUM-1:0]psum_addr_start; // First psum buffer address of this transmission.
   wire [BUFFER_WIDTH_PSUM-1:0]psum_addr_skip;  // Addresses skipped after every needed_wght_cycles result pages.
+  wire quantize_output;                         // 1: send quantized results to the host (send_data_out must be 0).
+  wire [LIMIT_SIZE_PSUM-1:0]quant_filter_cycles; // Psum read cycles per filter pair during quantization.
+  wire quant_stall;                             // Quantized output waits for the host.
 
 
   // -----------------------------------------------------------------------
@@ -1346,8 +1349,8 @@ end
   genvar quant_count;
   for (quant_count = 0; quant_count < QUANT_AMOUNT; quant_count=quant_count+1) begin
     assign quant_offset[quant_count] = quant_reg[(quant_count*(OFFSET_WIDTH+EXPONENT_WIDTH+MANTISSA_WIDTH))+:OFFSET_WIDTH];
-    assign quant_exp[quant_count]    = quant_reg[OFFSET_WIDTH+(quant_count*(OFFSET_WIDTH+EXPONENT_WIDTH+MANTISSA_WIDTH))+:OFFSET_WIDTH];
-    assign quant_mant[quant_count]   = quant_reg[OFFSET_WIDTH+EXPONENT_WIDTH+(quant_count*(OFFSET_WIDTH+EXPONENT_WIDTH+MANTISSA_WIDTH))+:OFFSET_WIDTH];
+    assign quant_exp[quant_count]    = quant_reg[OFFSET_WIDTH+(quant_count*(OFFSET_WIDTH+EXPONENT_WIDTH+MANTISSA_WIDTH))+:EXPONENT_WIDTH];
+    assign quant_mant[quant_count]   = quant_reg[OFFSET_WIDTH+EXPONENT_WIDTH+(quant_count*(OFFSET_WIDTH+EXPONENT_WIDTH+MANTISSA_WIDTH))+:MANTISSA_WIDTH];
   end
   //#######################
   // Wires: Iact Buffer Interface (iact_stream_constructor → RAM_SP cells)
@@ -2297,8 +2300,10 @@ end
         //   complete bank row when the storage counter wraps.
         // - After PSUM_IDLE, flushes the remaining groups before returning
         //   to GET_PARAMETERS for the next layer.
+        // - quantize_output = 1: the packed groups go to the host (psum_pipeline)
+        //   instead of the activation RAM; quant_stall holds this state.
         // -------------------------------------------------------------------
-        RECEIVE_PSUMS_TO_IACT: begin
+        RECEIVE_PSUMS_TO_IACT: if (!quant_stall) begin
           iact_to_psum_start_shifting_q <= iact_to_psum_start_shifting;
           psum_to_iact_offset_q         <= psum_to_iact_offset;
           // Tiling: the results stay in the psum buffer, continue with the next transmission.
@@ -2335,7 +2340,7 @@ end
               if (iact_to_psum_storage_counter == ((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1) begin
                 iact_to_psum_storage_counter <= 0;
                 for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-                  iact_buffer_en_w[a] <= 1;
+                  iact_buffer_en_w[a] <= !quantize_output;
                 end
               end
             end
@@ -2412,7 +2417,7 @@ end
             if (iact_to_psum_storage_counter == ((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1) begin
               iact_to_psum_storage_counter <= 0;
               for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-                iact_buffer_en_w[a] <= 1;
+                iact_buffer_en_w[a] <= !quantize_output;
               end
             end
             iact_buffer_data_w[(((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1)*(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)+:(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)] <= 0;
@@ -2714,6 +2719,10 @@ end
   for (quant_flat_gen = 0; quant_flat_gen < TRANS_WORDS; quant_flat_gen=quant_flat_gen+1) begin : gen_trans_quant_wires
     assign quantized_value_reg[quant_flat_gen] = quantized_value_flat[8*quant_flat_gen+:8];
   end
+  // Groups leaving the activation packer (zeros while it is flushed), used for quantized output.
+  wire packer_flush = (fsm_psum_current_state == PSUM_IDLE) & (fsm_cycle >= 1);
+  wire packed_valid = (fsm_current_state == RECEIVE_PSUMS_TO_IACT) & ((iact_to_psum_start_shifting_q != 0) | packer_flush);
+  wire [DATA_IACT_BITWIDTH*WRITEBACK_WORDS-1:0] packed_data = packer_flush ? 0 : iact_to_psum_shift_reg_q[0+:DATA_IACT_BITWIDTH*WRITEBACK_WORDS];
   psum_pipeline #(
       .CLUSTER_ROWS                  (CLUSTER_ROWS),
       .CLUSTER_COLUMNS               (CLUSTER_COLUMNS),
@@ -2773,6 +2782,11 @@ end
       .psum_addr_start(psum_addr_start),
       .psum_addr_skip(psum_addr_skip),
       .send_data_out(send_data_out),
+      .quantize_output(quantize_output),
+      .quant_filter_cycles(quant_filter_cycles),
+      .packed_valid_i(packed_valid),
+      .packed_data_i(packed_data),
+      .quant_stall(quant_stall),
       .quant_offset_flat(quant_offset_flat),
       .quant_exp_flat(quant_exp_flat),
       .quant_mant_flat(quant_mant_flat),
@@ -3092,7 +3106,7 @@ end
               .Pipelined(1)
           ) psum_buffer (
               .clk_i  (clk_i),
-              .rd_en_i(psum_buffer_en_r[i_gen*((NUM_GLB_PSUM+1)/2)+j_gen*CLUSTER_COLUMNS*((NUM_GLB_PSUM+1)/2)+g_gen] & !psum_buffer_en_w[i_gen*((NUM_GLB_PSUM+1)/2)+j_gen*CLUSTER_COLUMNS*((NUM_GLB_PSUM+1)/2)+g_gen]),
+              .rd_en_i(psum_buffer_en_r[i_gen*((NUM_GLB_PSUM+1)/2)+j_gen*CLUSTER_COLUMNS*((NUM_GLB_PSUM+1)/2)+g_gen] & !psum_buffer_en_w[i_gen*((NUM_GLB_PSUM+1)/2)+j_gen*CLUSTER_COLUMNS*((NUM_GLB_PSUM+1)/2)+g_gen] & !quant_stall),
               .wr_en_i(psum_buffer_en_w[i_gen*((NUM_GLB_PSUM+1)/2)+j_gen*CLUSTER_COLUMNS*((NUM_GLB_PSUM+1)/2)+g_gen]),
               .addr_i (psum_buffer_addr[i_gen*BUFFER_WIDTH_PSUM*((NUM_GLB_PSUM+1)/2)+j_gen*BUFFER_WIDTH_PSUM*CLUSTER_COLUMNS*((NUM_GLB_PSUM+1)/2)+g_gen*BUFFER_WIDTH_PSUM+:BUFFER_WIDTH_PSUM]),
               // The data buses are declared in TRANS_BITWIDTH_PSUM units
@@ -3244,7 +3258,9 @@ end
         .psum_pagu_addr_inc_4(psum_pagu_addr_inc_4),
         .concat_limit(concat_limit),
         .psum_addr_start(psum_addr_start),
-        .psum_addr_skip(psum_addr_skip)
+        .psum_addr_skip(psum_addr_skip),
+        .quantize_output(quantize_output),
+        .quant_filter_cycles(quant_filter_cycles)
     );
 
 
