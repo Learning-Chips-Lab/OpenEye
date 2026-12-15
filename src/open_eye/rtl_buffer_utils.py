@@ -236,6 +236,184 @@ def compare_iact_storage(ptp, dut, iact_ref, oep, layer_params, slot_idx=0):
     return not error_found
 
 
+def compare_iact_stream_storage(dut, iact_words, oep, branch_idx=0):
+    """Check that the DMA iact section of a stream was written into BUFFER_A.
+
+    GET_IACT shifts DMA_BITWIDTH words into a register that spans one full
+    RAM row (all IACT_RAM_CELLS cells). Per row, the first pushed word ends up
+    in the highest position, and cell j takes bits [j*word_bw +: word_bw].
+    Each complete row is then written to address base + row index.
+    """
+    dma_w = int(oep.DMA_BITWIDTH)
+    cells = int(oep.IACT_RAM_CELLS)
+    word_bw = int(oep.IACT_RAM_CELLS_WORD_BITWIDTH)
+    words_per_row = -(-cells * word_bw // dma_w)
+    cell_mask = (1 << word_bw) - 1
+    base = int(branch_idx) * (1 << (int(oep.BUFFER_WIDTH_IACT) - 1))
+    rows = len(iact_words) // words_per_row
+
+    logger.info(
+        "Iact stream check: %d DMA iact words = %d complete rows (%d words per row)",
+        len(iact_words),
+        rows,
+        words_per_row,
+    )
+    if rows == 0:
+        logger.warning("No complete iact row in the stream; skipping the check.")
+        return True
+
+    error_found = False
+    errors_logged = 0
+    for row in range(rows):
+        row_bits = 0
+        for i in range(words_per_row):
+            word = int(iact_words[row * words_per_row + i])
+            row_bits |= word << ((words_per_row - 1 - i) * dma_w)
+        for cell in range(cells):
+            expected = (row_bits >> (cell * word_bw)) & cell_mask
+            dut_word = _ram_word(dut.BUFFER_A[cell].iact_layer_buffer.impl.mem[base + row])
+            if dut_word != expected:
+                error_found = True
+                errors_logged += 1
+                if errors_logged <= 16:
+                    logger.error(
+                        "Iact stream mismatch; row: %d cell: %d addr: %d", row, cell, base + row
+                    )
+                    logger.error(
+                        "Stream-Value: 0x%x DUT-Value: %s",
+                        expected,
+                        "X (never written)" if dut_word is None else hex(dut_word),
+                    )
+    if errors_logged > 16:
+        logger.error("... and %d further Iact stream mismatches.", errors_logged - 16)
+    return not error_found
+
+
+def compare_wght_stream_storage(dut, wght_words, oep):
+    """Check that the DMA weight section of a stream was written into wght_buffer.
+
+    GET_WGHT shifts DMA_BITWIDTH words into a register. Per row, the words of
+    one row (WGHT_ONE_WORD_ALL_RAM words) end up with the first pushed word in
+    the highest position. wght_buffer stores the low
+    TRANS_BITWIDTH_WGHT * CLUSTERS * NUM_GLB_WGHT bits of that register at
+    address = row index.
+    """
+    dma_w = int(oep.DMA_BITWIDTH)
+    clusters = int(oep.Clusters)
+    num_glb = int(oep.NUM_GLB_WGHT)
+    # RTL: WGHT_RAM_CELLS_WORD_BITWIDTH = FINAL_DATA_WGHT_BITWIDTH * PARALLEL_MACS * NUM_GLB_WGHT
+    cell_word_bw = int(oep.WGHT_WOH_Bitwidth) * int(oep.PARALLEL_MACS) * num_glb
+    words_per_row = -(-clusters * cell_word_bw // dma_w)
+    stored_bw = int(oep.WGHT_Trans_Bitwidth) * clusters * num_glb
+    stored_mask = (1 << stored_bw) - 1
+    rows = len(wght_words) // words_per_row
+
+    logger.info(
+        "Wght stream check: %d DMA wght words = %d complete rows (%d words per row, %d bits stored)",
+        len(wght_words),
+        rows,
+        words_per_row,
+        stored_bw,
+    )
+    if rows == 0:
+        logger.warning("No complete weight row in the stream; skipping the check.")
+        return True
+
+    error_found = False
+    errors_logged = 0
+    for row in range(rows):
+        row_bits = 0
+        for i in range(words_per_row):
+            word = int(wght_words[row * words_per_row + i])
+            row_bits |= word << ((words_per_row - 1 - i) * dma_w)
+        expected = row_bits & stored_mask
+        dut_word = _ram_word(dut.wght_buffer.impl.mem[row])
+        if dut_word != expected:
+            error_found = True
+            errors_logged += 1
+            if errors_logged <= 16:
+                logger.error("Wght stream mismatch; row: %d addr: %d", row, row)
+                logger.error(
+                    "Stream-Value: 0x%x DUT-Value: %s",
+                    expected,
+                    "X (never written)" if dut_word is None else hex(dut_word),
+                )
+    if errors_logged > 16:
+        logger.error("... and %d further Wght stream mismatches.", errors_logged - 16)
+    return not error_found
+
+
+def compare_psum_stream_storage(dut, psum_words, oep):
+    """Check that the DMA bias section of an FC stream was written into the psum buffers.
+
+    FC branch of GET_BIAS (psum_pipeline.v): every DMA word goes into the slot
+    fsm_x_cl_psum = word_index % CLUSTER_COLUMNS of psum_buffer_data_w, and
+    the shared address advances after CLUSTER_COLUMNS words. The word is
+    copied to every row (cr) and every GLB pair (g). Cell (cc, cr, g) reads
+    its slice of that bus at address = group index.
+    """
+    cols = int(oep.Clusters_X)
+    rows = int(oep.Clusters_Y)
+    glb_pairs = (int(oep.NUM_GLB_PSUM) + 1) // 2
+    num_glb = int(oep.NUM_GLB_PSUM)
+    trans_bw = int(oep.DATA_PSUM_BITWIDTH)  # SERIAL: TRANS_BITWIDTH_PSUM = DATA_PSUM_BITWIDTH
+    cell_bw = int(oep.DATA_PSUM_BITWIDTH) * (2 if num_glb > 1 else 1)
+    trans_mask = (1 << trans_bw) - 1
+    cell_mask = (1 << cell_bw) - 1
+    groups = len(psum_words) // cols
+
+    logger.info(
+        "Psum stream check: %d DMA bias words = %d groups of %d (cell width %d bits)",
+        len(psum_words),
+        groups,
+        cols,
+        cell_bw,
+    )
+    if groups == 0:
+        logger.warning("No complete bias group in the stream; skipping the check.")
+        return True
+
+    bus_width = trans_bw * cols * rows * num_glb
+    error_found = False
+    errors_logged = 0
+    for group in range(groups):
+        bus = 0
+        for slot in range(cols):
+            word = int(psum_words[group * cols + slot]) & trans_mask
+            for cr in range(rows):
+                for g in range(glb_pairs):
+                    shift = (
+                        slot * trans_bw * num_glb
+                        + cr * cols * trans_bw * num_glb
+                        + g * trans_bw
+                    )
+                    bus |= word << shift
+        bus &= (1 << bus_width) - 1
+        for cc in range(cols):
+            for cr in range(rows):
+                for g in range(glb_pairs):
+                    shift = cc * trans_bw * num_glb + cr * cols * trans_bw * num_glb + g * cell_bw
+                    expected = (bus >> shift) & cell_mask
+                    cell = dut.PSUM_RAM_X[cc].PSUM_RAM_Y[cr].PSUM_RAM_GLB[g].psum_buffer
+                    dut_word = _ram_word(cell.impl.mem[group])
+                    if dut_word != expected:
+                        error_found = True
+                        errors_logged += 1
+                        if errors_logged <= 16:
+                            logger.error(
+                                "Psum stream mismatch; group: %d cc: %d cr: %d g: %d addr: %d",
+                                group, cc, cr, g, group,
+                            )
+                            logger.error(
+                                "Stream-Value: 0x%x DUT-Value: %s",
+                                expected,
+                                "X (never written)" if dut_word is None else hex(dut_word),
+                            )
+    if errors_logged > 16:
+        logger.error("... and %d further Psum stream mismatches.", errors_logged - 16)
+    return not error_found
+
+
 def _log_iact_value_comparison(dut, oep, expected, cells_per_group, half_offset=0):
     """Say whether the buffer holds the right values in the wrong order."""
 

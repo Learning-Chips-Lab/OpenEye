@@ -102,6 +102,21 @@ async def _execute_single_artifact(
             )
             logger.info("Stream is sent.")
 
+            if openeye_parameter.SERIAL != 0:
+                iact_section = art.streams[layer_repetition][strdic.stream_parallel_dict["iact"]]
+                assert rtl_test_utils.compare_iact_stream_storage(
+                    dut, iact_section, openeye_parameter
+                ), f"iact stream not stored correctly in BUFFER_A (layer {layer_name})"
+                wght_section = art.streams[layer_repetition][strdic.stream_parallel_dict["wght"]]
+                assert rtl_test_utils.compare_wght_stream_storage(
+                    dut, wght_section, openeye_parameter
+                ), f"wght stream not stored correctly in wght_buffer (layer {layer_name})"
+                if getattr(lpar, "fully_connected", 0):
+                    psum_section = art.streams[layer_repetition][strdic.stream_parallel_dict["psum"]]
+                    assert rtl_test_utils.compare_psum_stream_storage(
+                        dut, psum_section, openeye_parameter
+                    ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
+
             if art.is_output_layer:
                 await cocotb.start_soon(rtl_test_utils.await_enable_signal(ptp, dut))
                 if fc_write_check is not None:
