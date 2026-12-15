@@ -100,12 +100,57 @@ def truncate_model(model):
     return [
         layer
         for layer in layers
-        if not isinstance(layer, (tf.keras.layers.Bidirectional, tf.keras.layers.Flatten))
+        if not isinstance(layer, (tf.keras.layers.Bidirectional, tf.keras.layers.Flatten)) and "pooling" not in layer.name
     ]
 
 
+def _merge_pooling_layer(layer, previous_layers, next_layers, pooling, concat_axes):
+    """Remove a pooling layer from the graph and let the previous conv layer do it.
+
+    The hardware pools the results of a layer right after the quantization, so pooling is an
+    option of that layer (pooling[name] = "max") and not a layer of its own. Behind a
+    concatenation of channels every branch pools its own results, which gives the same values.
+    """
+    name = layer.name
+    prevs, nexts = previous_layers[name], next_layers[name]
+    if "average" in name or "avg" in name:
+        raise ValueError(f"Pooling layer '{name}': average pooling is not implemented yet.")
+    prev = prevs[0] if prevs else None
+    sources = {prev: name}  # layers that do the pooling and their successor
+    if prev in concat_axes:
+        if concat_axes[prev] not in (-1, 3):
+            raise ValueError(f"Pooling layer '{name}': '{prev}' must join channels (axis -1 or 3, not {concat_axes[prev]}).")
+        if next_layers[prev] != [name]:
+            raise ValueError(f"Pooling layer '{name}': '{prev}' must not have other successors: {next_layers[prev]}.")
+        sources = {branch: prev for branch in previous_layers[prev]}
+    for source, successor in sources.items():
+        if source is None or "conv" not in source or "depthwise" in source or source in pooling:
+            raise ValueError(
+                f"Pooling layer '{name}' follows {source or 'the model input'}; pooling is only supported directly after "
+                "a Conv2D layer or a concatenation of Conv2D layers."
+            )
+        if next_layers[source] != [successor]:
+            raise ValueError(f"Pooling layer '{name}': '{source}' must not have other successors: {next_layers[source]}.")
+    size, strides = (tuple(getattr(layer, key, (2, 2))) for key in ("pool_size", "strides"))
+    in_shape, out_shape = (tuple(tensor.shape)[1:3] for tensor in (layer.input, layer.output))
+    if size != (2, 2) or strides != (2, 2) or out_shape != tuple(s // 2 for s in in_shape) or min(out_shape) < 1:
+        raise ValueError(
+            f"Pooling layer '{name}': only 2x2 windows with stride 2 and padding 'valid' are supported "
+            f"(window {size}, stride {strides}, {in_shape} -> {out_shape})."
+        )
+    del previous_layers[name], next_layers[name]
+    next_layers[prev] = nexts
+    for nxt in nexts:
+        previous_layers[nxt] = [prev if q == name else q for q in previous_layers[nxt]]
+    pooling.update(dict.fromkeys([prev, *sources], "max"))
+
+
 def build_layer_topology(model):
-    """Build directed graph maps ('Previous_Layer', 'Next_Layer') across hardware-mapped layers."""
+    """Build directed graph maps ('Previous_Layer', 'Next_Layer') across hardware-mapped layers.
+
+    'Pooling' holds the layers whose results are pooled, with the kind of pooling. For a
+    concatenation it only means that its inputs are pooled.
+    """
     previous_layers = {layer.name: [] for layer in model.layers}
     next_layers = {layer.name: [] for layer in model.layers}
 
@@ -130,7 +175,13 @@ def build_layer_topology(model):
         for nxt in nexts:
             previous_layers[nxt] = [q for q in previous_layers[nxt] if q != name] + prevs
 
-    return {"Previous_Layer": previous_layers, "Next_Layer": next_layers}
+    pooling = {}
+    concat_axes = {layer.name: layer.axis for layer in model.layers if isinstance(layer, tf.keras.layers.Concatenate)}
+    for layer in model.layers:
+        if "pooling" in layer.name:
+            _merge_pooling_layer(layer, previous_layers, next_layers, pooling, concat_axes)
+
+    return {"Previous_Layer": previous_layers, "Next_Layer": next_layers, "Pooling": pooling}
 
 
 def build_edge_to_slot_map(rel_layers):
@@ -165,11 +216,11 @@ def build_layer_parameters(model, params, rel_layers):
             consumers = rel_layers["Next_Layer"][name]
             if not any(kind in name for kind in ("conv", "dense")) or len(consumers) != 1 or (
                 rel_layers["Previous_Layer"][consumers[0]] != [name]
-                or not any(kind in consumers[0] for kind in ("conv", "dense", "pooling"))
+                or not any(kind in consumers[0] for kind in ("conv", "dense"))
             ):
                 raise ValueError(
                     f"The results of layer '{name}' do not fit into the on-chip buffers for {consumers}. Sending them "
-                    "through the host is only supported for conv and dense layers with one conv, dense or pooling successor."
+                    "through the host is only supported for conv and dense layers with one conv or dense successor."
                 )
             logger.info("Results of layer '%s' for '%s' go through the host.", name, consumers[0])
         host_output |= new
@@ -454,14 +505,10 @@ def precompute_model_artifacts(
         quantized_results = calculated_results
         target_slots: list[tuple[str, int]] = []
         if lpar.quantize_output:
-            quantized_results = slo.quantize_dict(calculated_results, lpar)
+            quantized_results = slo.quantize_results(calculated_results, lpar)
         if ("input" not in layer_name) and not is_output_layer:
-            if (
-                "pooling" not in layer_name
-                and "add" not in layer_name
-                and "concat" not in layer_name
-            ):
-                quantized_results = slo.quantize_dict(calculated_results, lpar)
+            if "add" not in layer_name and "concat" not in layer_name:
+                quantized_results = slo.quantize_results(calculated_results, lpar)
 
             if "concat" in layer_name:
                 # Concat does not run on hardware; forward each incoming branch's preloaded

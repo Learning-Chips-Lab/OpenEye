@@ -19,7 +19,6 @@ import logging
 import math
 import numpy as np
 
-from open_eye.pooling_mapper import PoolingMapper
 from open_eye.dense_mapper import DenseMapper
 from open_eye.gemm_mapper import GemmMapper
 from open_eye.conv_mapper import ConvMapper
@@ -81,8 +80,6 @@ def _build_layer_stream(params, layer_params, dram_layer_content, layer_repetiti
             mapper = GemmMapper(params, layer_params, layer_repetition, dram_layer_content, sparse_iacts, sparse_wghts)
         else:
             mapper = DenseMapper(params, layer_params, layer_repetition, dram_layer_content, sparse_iacts, sparse_wghts)
-    elif "pooling" in lname:
-        mapper = PoolingMapper(params, layer_params, layer_repetition, dram_layer_content, sparse_iacts, sparse_wghts)
     else:
         raise ValueError(f"Unsupported layer type for stream generation: {lname}")
 
@@ -258,13 +255,6 @@ def write_iact_file(layer_params, layer_name, dram):
         with gtu.open_or_create_file(f"demo/layer_{layer_name}/iact/iact_ref_0.csv") as fh:
             fh.write("\n".join(str(int(v)) for v in fmap_0[: layer_params.iact_size_x]) + "\n")
 
-    elif "pooling" in lname:
-        in_x, in_y, in_c = layer_params.input_shape[1], layer_params.input_shape[2], layer_params.input_shape[3]
-        for c in range(in_c):
-            grid = fmap_0[c, :in_x, :in_y].T
-            with gtu.open_or_create_file(f"demo/layer_{layer_name}/iact/iact_ref_{c}.csv") as fh:
-                fh.write(_format_2d_csv(grid, width=5))
-
     else:
         in_x, in_y, in_c = layer_params.input_shape[1], layer_params.input_shape[2], layer_params.input_shape[3]
         kx, ky = layer_params.kernel_size[0], layer_params.kernel_size[1]
@@ -304,10 +294,6 @@ def write_psum_file(layer_params, layer_name, dram, calculated_results):
             grid = np.asarray(calculated_results[f])[:out_x, :out_y].T
             with gtu.open_or_create_file(f"demo/layer_{layer_name}/psum/psum_ref_{f}.csv") as fh:
                 fh.write(_format_2d_csv(grid, width=8))
-
-    elif "pooling" in lname:
-        with gtu.open_or_create_file(f"demo/layer_{layer_name}/psum/psum_ref_0.csv") as fh:
-            fh.write("\n".join(str(calculated_results[x]) for x in range(layer_params.output_shape[3])) + "\n")
 
 
 # ==============================================================================
@@ -415,29 +401,6 @@ def collect_results(layer_params, dram, serial):
                         out[:filters][:, oob_mask] += oob_sum[:, None]
 
         return {f: out[f].tolist() for f in range(out_f)}
-
-    if "pooling" in lname:
-        out_x = layer_params.output_shape[1]
-        out_y = layer_params.output_shape[2]
-        out_f = layer_params.output_shape[3]
-        fmap = np.asarray(dram.fmap[layer_key][0], dtype=np.int64)
-
-        if layer_params.pooling_mode == 0:
-            # 2x2 Max Pooling
-            s00 = fmap[:out_f, 0 : 2 * out_x : 2, 0 : 2 * out_y : 2]
-            s01 = fmap[:out_f, 0 : 2 * out_x : 2, 1 : 2 * out_y + 1 : 2]
-            s10 = fmap[:out_f, 1 : 2 * out_x + 1 : 2, 0 : 2 * out_y : 2]
-            s11 = fmap[:out_f, 1 : 2 * out_x + 1 : 2, 1 : 2 * out_y + 1 : 2]
-            out = np.maximum(np.maximum(s00, s01), np.maximum(s10, s11))
-            return out.tolist()
-
-        # Global Average Pooling
-        in_x = layer_params.input_shape[1]
-        in_y = layer_params.input_shape[2]
-        area = in_x * in_y
-        channel_means = fmap[:out_f, :in_x, :in_y].sum(axis=(1, 2)) // area
-        out = np.broadcast_to(channel_means[:, None, None], (out_f, out_x, out_y)).copy()
-        return out.tolist()
 
     if "add" in lname:
         out_x = layer_params.output_shape[1]
@@ -670,7 +633,7 @@ def compare_dram_with_ref(layer_params, ref_output, dram):
             )
         return False
 
-    if "dense" in name or "gemm" in name or "matmul" in name or "pooling" in name:
+    if "dense" in name or "gemm" in name or "matmul" in name:
         num_out = len(ref_output)
         ref_arr = np.asarray([ref_output[f] for f in range(num_out)], dtype=np.int64)
         dram_arr = np.asarray(dram[:num_out], dtype=np.int64)
@@ -699,35 +662,14 @@ def fill_dram_with_ref(ref_output, dram, current_layer_params, next_layer_params
         ref_arr = np.asarray([ref_output[f] for f in range(num_f)], dtype=dram.dtype)
         f_dim, x_dim, y_dim = ref_arr.shape
 
-        if any(k in next_name for k in ("conv", "pooling", "add", "concat")):
+        if any(k in next_name for k in ("conv", "add", "concat")):
             dram[:f_dim, :x_dim, :y_dim] += ref_arr
         elif is_next_dense:
-            ix = current_layer_params.iact_size_x
-            iy = current_layer_params.iact_size_y
             f_idx = np.arange(f_dim)[:, None, None]
             x_idx = np.arange(x_dim)[None, :, None]
             y_idx = np.arange(y_dim)[None, None, :]
-            pos = (f_idx % 2) + (2 * x_idx) + (ix * 2 * y_idx) + (ix * iy * 2 * (f_idx // 2))
+            pos = (f_idx % 2) + (2 * x_idx) + (x_dim * 2 * y_idx) + (x_dim * y_dim * 2 * (f_idx // 2))
             dram[pos.ravel()] += ref_arr.ravel()
-
-    elif "pooling" in curr_name:
-        ref_arr = np.asarray(ref_output, dtype=dram.dtype)
-        f_dim, x_dim, y_dim = ref_arr.shape
-
-        if is_next_dense:
-            f_idx = np.arange(f_dim)[:, None, None]
-            x_idx = np.arange(x_dim)[None, :, None]
-            y_idx = np.arange(y_dim)[None, None, :]
-            pos = (
-                (f_idx % 2)
-                + ((f_idx // 2) * (2 * x_dim * y_dim))
-                + ((x_idx % 4) * 2)
-                + ((x_idx // 4) * 8)
-                + (y_idx * (2 * x_dim))
-            )
-            dram[pos.ravel()] += ref_arr.ravel()
-        else:
-            dram[:f_dim, :x_dim, :y_dim] += ref_arr
 
     elif "dense" in curr_name or "gemm" in curr_name or "matmul" in curr_name:
         num_f = len(ref_output)

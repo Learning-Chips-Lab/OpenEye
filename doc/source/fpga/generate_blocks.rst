@@ -14,7 +14,7 @@ UNPACKED_TRACES generate (lines 2744–2768)
 -------------------------------------------
 
 If ``UNPACKED_TRACES_ENABLED == 1``, generates named wire aliases for each element of the
-unpacked arrays (``pooling_stage_1/2/3/4``, ``quantized_value_reg``). This is purely for
+unpacked arrays (e.g. ``quantized_value_reg``). This is purely for
 simulation visibility — waveform viewers cannot directly display unpacked arrays, so this
 exposes them as individual named wires.
 

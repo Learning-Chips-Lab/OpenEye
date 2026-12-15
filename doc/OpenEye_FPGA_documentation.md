@@ -36,7 +36,7 @@ Responsibilities:
 | Drive `OpenEye_Parallel` (the compute core) with correctly formatted iact, wght, and psum data | Via `iact_data_i_oep_w`, `wght_data_i_w`, `psum_data_i_reg` wires/registers |
 | Collect partial sums from `OpenEye_Parallel`, store them in PSUM SRAMs, apply quantization, and optionally route them back as iact for the next layer | PSUM FSM + `psum_buffer_SP` array |
 | Send final 20-bit PSUM words (or 8-bit quantized activations) back to the host | DMA output port (`data_dma_o` / `enable_dma_o` / `ready_dma_i`) |
-| Perform 2×2 max-pooling on-chip before sending results | `MAXPOOLING_READ/SEND` states |
+| Perform 2×2 max-pooling on-chip, directly after the quantization | `pooling_unit` between the activation packer and the iact buffer / DMA output |
 
 ---
 
@@ -98,7 +98,7 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
 | `skipWght_reg` | 1 | Skip weight DMA loading phase |
 | `skipPsum_reg` | 1 | Skip bias/psum DMA loading phase |
 | `fully_connected_layer` | 1 | FC-mode flag |
-| `max_pooling` | 1 | Enable max-pooling post-processing |
+| `max_pooling` | 1 | Pool the quantized results of this layer (2×2, stride 2) |
 | `send_data_out` | 1 | Result goes directly out (vs. looped back as next-layer iact) |
 | `store_in_psum` | 1 | Keep psums internally for further accumulation |
 | `iact_channels_per_pe_next_layer` | 4 | Channel count for subsequent layer (used when routing psums→iact) |
@@ -538,57 +538,17 @@ quantized = (quant_mant[f] * (p + quant_offset[f])) >>> quant_exp[f]
 ```
 This implements per-channel fixed-point linear quantization.
 
-### 5.13 Max-Pooling Pipeline
+### 5.13 Max-Pooling (`pooling_unit.v`)
 
-| Signal | Type | Description |
-|---|---|---|
-| `pooling_regs[32][7:0]` | reg | Accumulates running max per output pixel |
-| `pooling_stage_1[8][7:0]` | reg | Stage 1: raw 2×2 input pixels |
-| `pooling_stage_2[4][7:0]` | reg | Stage 2: max of adjacent pairs |
-| `pooling_stage_3[2][7:0]` | reg | Stage 3: max of pairs of pairs |
-| `pooling_stage_4[7:0]` | reg | Final max (currently unused in some paths) |
+Max-pooling is not a layer of its own but an option of a convolution layer, like an activation function: the quantized results pass `pooling_unit` on their way from the packer to the iact buffer or, for quantized output, to the DMA. The window is fixed to 2×2 with stride 2; the last row or column of an odd size is dropped. Pooling behind a concatenation is done by the convolution layers of its branches, which gives the same values.
 
-**Pipeline operation:**
-```
-stage_2[a] = max(stage_1[2a], stage_1[2a+1])   // for a=0..3
-stage_3[a] = max(stage_2[2a], stage_2[2a+1])   // for a=0..1
-result = max(stage_3[0], stage_3[1])            // scalar max
-```
+| Stage | Function |
+|---|---|
+| 1 | Maximum of two neighbouring pixels of a row (two filters in parallel) |
+| Line buffer | Holds these maxima of the upper row, `2**POOL_LINE_ADDR` entries |
+| 2 | Maximum of both rows; two results are joined to one 32-bit word |
 
-### 5.14 Router Mode Registers
-
-| Signal | Type | Description |
-|---|---|---|
-| `router_mode_iact[CLUSTERS×NUM_GLB_IACT×ROUTER_MODES_IACT-1:0]` | reg | 6-bit config per iact router |
-| `router_mode_iact_storage[…]` | reg | Saved initial iact router config (for restoration after row sweep) |
-| `router_mode_wght[CLUSTERS×NUM_GLB_WGHT×ROUTER_MODES_WGHT-1:0]` | reg | 1-bit config per weight router |
-| `router_mode_psum[CLUSTERS×NUM_GLB_PSUM×ROUTER_MODES_PSUM-1:0]` | reg | 3-bit config per psum router |
-| `psum_choose_i_reg[CLUSTERS×NUM_GLB_PSUM-1:0]` | reg | Per-psum-GLB PE-select bitmask |
-
-### 5.15 PSUM Send-Phase Bookkeeping
-
-| Signal | Type | Description |
-|---|---|---|
-| `psum_sending_counter[7:0]` | reg | Counts psum words sent to iact buffer |
-| `sending_clusters[3:0]` | reg | Number of cluster GLBs active per send step |
-| `sending_cluster_rows[3:0]` | reg | Number of cluster rows active per send step |
-| `iteration_for_kernels_reg[3:0]` | reg | Iterations needed for all kernel groups |
-| `psum_cycle_buffer_1/2/3/4[7:0]` | reg | Nested loop counters: y-line, kernel, channel, output tile |
-| `pcb_1/2/3[11:0]` | reg | Base address for psum buffer when each pcb counter wraps |
-| `fsm_psum_row_offset[3:0]` | reg | Starting cluster row for psum scanning |
-| `fsm_psum_limit[16:0]` | reg | Total fsm_psum_cycle count before `SEND_PSUM_TO_IACT` exits |
-
-### 5.16 RAM/DMA Write-Back Registers
-
-| Signal | Type | Description |
-|---|---|---|
-| `write_dma_en` | reg | Enable signal for `dma_storage` write port |
-| `write_dma_addr[1:0]` | reg | Address in `dma_storage` (0–3) |
-| `dma_data_i[63:0]` | reg | Registered copy of incoming DMA word for `dma_storage` |
-| `select_ram_counter[15:0]` | reg | Current cell index during psum→iact packing |
-| `ram_counter_storage[15:0]` | reg | Saved reference cell for each output row |
-| `select_ram_offset[7:0]` | reg | Additional offset into cell |
-| `ram_iact_modulo[7:0]` | reg | `iact_size_x % 8` for handling non-multiples of 8 |
+Build switch: `MAX_POOLING` (0 leaves the unit out). `AVERAGE_POOLING` and the register `pooling_mode` are reserved for average pooling, which is not implemented. Size before pooling: registers `psum_size_x` and `psum_size_y`.
 
 ---
 
@@ -625,9 +585,8 @@ GET_QUANTIZE ◄─────────────────────�
   │ (16 quantize words received)
   ▼
 GET_OFFSET
-  │ (4 offset words received)    (max_pooling)
-  ├────────────────────────────────────────────► MAXPOOLING_READ → MAXPOOLING_SEND → GET_PARAMETERS
-  ▼ (!max_pooling)
+  │ (4 offset words received)
+  ▼
 START_CONVERTER
   │ (all converters ready)
   ▼
@@ -651,7 +610,7 @@ Receives the layer configuration. Actions per cycle:
 - `ready_dma_o <= 1` (accepting data)
 - `status_reg_enable_reg <= 1` (allows `OpenEye_Parallel` to latch config from DMA)
 - `reset_cycle <= 1` (resets all cycle counters to 0)
-- Initializes pooling pipeline registers to -128 (minimum signed 8-bit)
+- Resets `pooling_unit`
 - Initializes quantization registers to 0
 - **Cycles 0–3:** `write_dma_en` strobed to write 4 DMA words to `dma_storage` at consecutive addresses. At cycle 3: `padding_reg <= (kernel_size-1)/2`
 - **Cycles 4–N:** Fills `compute_mask_reg` one DMA word at a time (64 bits per cycle, covering `PES × CLUSTERS` bits)
@@ -667,7 +626,6 @@ Receives all router mode vectors. Actions:
   - **If `fsm_cycle < FSM_CEIL_IACT_RTR_CCLS + FSM_CEIL_WGHT_RTR_CCLS`:** Unpacks WGHT router modes.
   - **Else:** Unpacks PSUM router modes.
   - At last word: compute `fsm_psum_limit`; transition to `GET_IACT` (or `GET_WGHT` if `skipIact_reg`)
-- If `max_pooling`: skip straight to `GET_OFFSET`
 
 #### `GET_IACT` (3)
 Loads raw input activation pixels into the 32-cell double-buffer. Actions per enabled DMA word:
@@ -702,7 +660,7 @@ Loads per-filter quantization (mantissa + exponent) parameters. 32 filters need 
 #### `GET_OFFSET` (7)
 Loads per-filter zero-point offsets. 4 DMA words × 8 bytes = 32 offsets:
 - Each DMA word unpacked into 8 consecutive `quant_offset[8*cycle + 0..7]` entries
-- **Exit:** After 4 words → `START_CONVERTER` (or `MAXPOOLING_READ` if `max_pooling`); updates `buffer_SP_addr_upper_limit`
+- **Exit:** After 4 words → `START_CONVERTER`; updates `buffer_SP_addr_upper_limit`
 
 #### `START_CONVERTER` (8)
 Waits for all `iact_stream_constructor` instances to be ready. Polls `converters_ready` (AND of all `iact_converter_ready_w`). When all are ready:
@@ -732,13 +690,8 @@ Used when `send_data_out == 0`: the computed psums are quantized and written bac
 - `iact_channels_per_pe_next_layer == 4`: complex interleaved packing with overhang handling
 - `iact_channels_per_pe_next_layer == 2`: simpler 2-channel packing
 - `iact_channels_per_pe_next_layer == 1`: one channel per output pixel (FC or single-channel)
-- **Exit:** When `fsm_psum_current_state == PSUM_IDLE` → `GET_PARAMETERS`
-
-#### `MAXPOOLING_READ` (13)
-Reads a 2×2 region from the iact buffer and computes the max via the 3-stage pipelined comparator tree. Updates `buffer_SP_addr_reg` to traverse the input feature map. Accumulates results into `pooling_regs[0..31]`. Exits when all pixels scanned → `MAXPOOLING_SEND`.
-
-#### `MAXPOOLING_SEND` (14)
-Writes max-pool results from `pooling_regs` back into the iact double-buffer cells at the appropriate addresses so that subsequent layers can read them. Returns to `GET_PARAMETERS` when done.
+- With `max_pooling`, `pooling_unit` reduces the packed bytes before they are stored or sent
+- **Exit:** When `fsm_psum_current_state == PSUM_IDLE` and `pooling_unit` is empty → `GET_PARAMETERS`
 
 ---
 
@@ -891,7 +844,7 @@ Full case-statement PSUM FSM described in Section 7 above. Also handles the `sta
 Wires up the `buffer_SP_en_r/w/addr/data_w/data_r` arrays to the corresponding `_reg` registers. Also assigns `buffer_SP_data_r` from the low half of the concatenated double-port read output `buffer_SP_data_r_w`.
 
 ### 9.2 `UNPACKED_TRACES` generate (lines 2744–2768)
-If `UNPACKED_TRACES_ENABLED == 1`, generates named wire aliases for each element of the unpacked arrays (`pooling_stage_1/2/3/4`, `quantized_value_reg`). This is purely for simulation visibility — waveform viewers cannot directly display unpacked arrays, so this exposes them as individual named wires.
+If `UNPACKED_TRACES_ENABLED == 1`, generates named wire aliases for each element of the unpacked arrays (e.g. `quantized_value_reg`). This is purely for simulation visibility — waveform viewers cannot directly display unpacked arrays, so this exposes them as individual named wires.
 
 ### 9.3 `BUFFER_A` generate (j_gen, lines 2773–2786)
 Generates 32 `RAM_SP` instances for the iact double-buffer. Each instance:
@@ -1034,10 +987,6 @@ When `NO_TRACE` is not defined, the simulation dumps all signals in `OpenEye_FPG
 ### `UNPACKED_TRACES_ENABLED`
 
 When set to `1` (default), generates named wire aliases for all arrays that would otherwise be invisible in VCD/FST waveform viewers:
-- `pooling_stage_1_traces[0..7]`
-- `pooling_stage_2_traces[0..3]`
-- `pooling_stage_3_traces[0..1]`
-- `pooling_stage_out_trace[0..31]` (pooling_regs)
 - `quantized_out_trace[0..7]` (quantized_value_reg)
 
 ### Debug Ports

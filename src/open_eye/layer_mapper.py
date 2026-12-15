@@ -42,7 +42,6 @@ Subclasses:
 - ConvMapper: Standard convolution layers
 - DWMapper: Depthwise convolution layers
 - DenseMapper: Fully connected/dense layers
-- PoolingMapper: Pooling layers
 """
 
 import logging

@@ -37,9 +37,8 @@ State Diagram (simplified)
      │ (16 quantize words received)
      ▼
    GET_OFFSET
-     │ (4 offset words received)    (max_pooling)
-     ├────────────────────────────────────────────► MAXPOOLING_READ → MAXPOOLING_SEND → GET_PARAMETERS
-     ▼ (!max_pooling)
+     │ (4 offset words received)
+     ▼
    START_CONVERTER
      │ (all converters ready)
      ▼
@@ -69,7 +68,7 @@ Receives the layer configuration. Actions per cycle:
 - ``ready_dma_o <= 1`` (accepting data)
 - ``status_reg_enable_reg <= 1`` (allows ``OpenEye_Parallel`` to latch config from DMA)
 - ``reset_cycle <= 1`` (resets all cycle counters to 0)
-- Initializes pooling pipeline registers to -128 (minimum signed 8-bit)
+- Resets ``pooling_unit``
 - Initializes quantization registers to 0
 - **Cycles 0–3:** ``write_dma_en`` strobed to write 4 DMA words to ``dma_storage`` at
   consecutive addresses. At cycle 3: ``padding_reg <= (kernel_size-1)/2``
@@ -96,8 +95,6 @@ Receives all router mode vectors. Actions:
   - **Else:** Unpacks PSUM router modes.
   - At last word: compute ``fsm_psum_limit``; transition to ``GET_IACT`` (or ``GET_WGHT``
     if ``skipIact_reg``)
-
-- If ``max_pooling``: skip straight to ``GET_OFFSET``
 
 GET_IACT (3)
 ~~~~~~~~~~~~
@@ -159,8 +156,7 @@ GET_OFFSET (7)
 Loads per-filter zero-point offsets. 4 DMA words × 8 bytes = 32 offsets:
 
 - Each DMA word unpacked into 8 consecutive ``quant_offset[8*cycle + 0..7]`` entries
-- **Exit:** After 4 words → ``START_CONVERTER`` (or ``MAXPOOLING_READ`` if
-  ``max_pooling``); updates ``buffer_SP_addr_upper_limit``
+- **Exit:** After 4 words → ``START_CONVERTER``; updates ``buffer_SP_addr_upper_limit``
 
 START_CONVERTER (8)
 ~~~~~~~~~~~~~~~~~~~
@@ -218,19 +214,6 @@ into ``buffer_SP_data_w_reg``. Three channel-count paths:
 - ``iact_channels_per_pe_next_layer == 2``: simpler 2-channel packing
 - ``iact_channels_per_pe_next_layer == 1``: one channel per output pixel (FC or
   single-channel)
-- **Exit:** When ``fsm_psum_current_state == PSUM_IDLE`` → ``GET_PARAMETERS``
-
-MAXPOOLING_READ (13)
-~~~~~~~~~~~~~~~~~~~~
-
-Reads a 2×2 region from the iact buffer and computes the max via the 3-stage pipelined
-comparator tree. Updates ``buffer_SP_addr_reg`` to traverse the input feature map.
-Accumulates results into ``pooling_regs[0..31]``. Exits when all pixels scanned →
-``MAXPOOLING_SEND``.
-
-MAXPOOLING_SEND (14)
-~~~~~~~~~~~~~~~~~~~~
-
-Writes max-pool results from ``pooling_regs`` back into the iact double-buffer cells at
-the appropriate addresses so that subsequent layers can read them. Returns to
-``GET_PARAMETERS`` when done.
+- With ``max_pooling``, ``pooling_unit`` reduces the packed bytes before they are stored or sent
+- **Exit:** When ``fsm_psum_current_state == PSUM_IDLE`` and ``pooling_unit`` is empty →
+  ``GET_PARAMETERS``

@@ -42,8 +42,8 @@ Responsibilities:
      - PSUM FSM + ``psum_buffer_SP`` array
    * - Send final 20-bit PSUM words (or 8-bit quantized activations) back to the host
      - DMA output port (``data_dma_o`` / ``enable_dma_o`` / ``ready_dma_i``)
-   * - Perform 2×2 max-pooling on-chip before sending results
-     - ``MAXPOOLING_READ/SEND`` states
+   * - Perform 2×2 max-pooling on-chip, directly after the quantization
+     - ``pooling_unit``
 
 Module Hierarchy and Instantiated Submodules
 --------------------------------------------
@@ -160,7 +160,7 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
      - FC-mode flag
    * - ``max_pooling``
      - 1
-     - Enable max-pooling post-processing
+     - Pool the quantized results of this layer (2×2, stride 2)
    * - ``send_data_out``
      - 1
      - Result goes directly out (vs. looped back as next-layer iact)

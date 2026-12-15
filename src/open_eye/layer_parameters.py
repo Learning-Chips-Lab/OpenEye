@@ -35,6 +35,8 @@ import numpy as np
 
 logger = logging.getLogger("cocotb")
 
+POOL_LINE_ADDR = 8  # as in OpenEye_FPGA.v: address width of the line buffer for max pooling
+
 
 class LayerParameters:
     """Configuration parameters for a single neural network layer on OpenEye accelerator.
@@ -42,7 +44,7 @@ class LayerParameters:
     This class computes and stores all hardware configuration parameters required to execute
     a neural network layer on the OpenEye accelerator. It determines PE allocation, memory
     bandwidth requirements, execution cycles, and data routing for Conv2D, Depthwise Conv,
-    Dense, GEMM, and Pooling layers.
+    Dense and GEMM layers. Max pooling is an option of a conv layer (max_pooling).
 
     Args:
         layer_parameters (list): Previously computed layer parameters (for inter-layer dependencies)
@@ -127,7 +129,7 @@ class LayerParameters:
         self.add_up = 0
         self.psum_add_up = 0
         self.complete_iacts_in_design = 0
-        self.max_pooling = 0
+        self.max_pooling = int(rel_layers.get("Pooling", {}).get(layer.name) == "max")  # 2x2, after quantization
         self.output_cycles = 0
 
         # === Layer Shape Information ===
@@ -267,10 +269,6 @@ class LayerParameters:
         elif "gemm" in name or "matmul" in name:
             logger.debug("GEMM Layer (output-stationary)")
             self.write_gemm_layer(layer_parameters, layer, params)
-
-        elif "pooling2d" in name:
-            logger.debug("Pooling Layer")
-            self.write_pooling_layer(layer_parameters, layer, params)
 
         elif "add" in name:
             logger.debug("Adding Layer")
@@ -543,7 +541,7 @@ class LayerParameters:
     def _wants_quantized_output(self, params):
         """Whether this layer sends its results to the host and does that quantized."""
         has_next = bool(self.rel_layers["Next_Layer"][self.layer_name])
-        if not params.SERIAL or not (self.output_to_host if has_next else params.QUANTIZE_OUTPUT):
+        if not params.SERIAL or not (self.output_to_host if has_next else params.QUANTIZE_OUTPUT or self.max_pooling):
             return False
         if max(self.strideX, self.strideY) > 1:
             raise ValueError("QUANTIZE_OUTPUT is not supported for strides > 1 yet.")
@@ -566,9 +564,10 @@ class LayerParameters:
             values = self.filters
         else:
             pairs = math.ceil(self.filters / 2)
+            size_x, size_y = self.result_size()
             self.quant_filter_cycles = 2 * self.needed_clusters * self.iact_x_line_repetitions * self.psum_size_y
             self.fsm_psum_limit = pairs * self.quant_filter_cycles + 11
-            values = 2 * pairs * self.psum_size_x * self.psum_size_y
+            values = 2 * pairs * size_x * size_y
 
         # Filters beyond QUANT_AMOUNT reuse the factors from the start.
         amount = len(self.quantize)
@@ -580,6 +579,22 @@ class LayerParameters:
         if self.quantize_output:
             self.send_values_out = 0
             self.psum_output_words = math.ceil(values * params.IACT_Bitwidth / params.DMA_BITWIDTH)
+
+    def result_size(self):
+        """(x, y) size of the quantized results, i.e. after pooling, of the layer or tile."""
+        size = (int(self.psum_size_x), int(self.psum_size_y)) if self.use_layer_on_hw else tuple(self.output_shape[1:3])
+        return tuple(s // 2 for s in size) if self.max_pooling else size
+
+    def _check_pooling(self, params):
+        """Raise an error if the hardware cannot pool the results of this layer."""
+        if not self.max_pooling:
+            return
+        if not params.SERIAL or not params.MAX_POOLING:
+            raise ValueError(f"Layer '{self.layer_name}' is followed by max pooling, but the hardware has none (MAX_POOLING=0).")
+        if self.psum_size_x > 2 << POOL_LINE_ADDR:
+            raise ValueError(f"Layer '{self.layer_name}': max pooling supports at most {2 << POOL_LINE_ADDR} pixels per row.")
+        if not self.rel_layers["Next_Layer"][self.layer_name] and not params.QUANTIZE_OUTPUT and self.tile is None:
+            logger.info("Layer '%s' ends with pooling, its output is quantized (8 bit).", self.layer_name)
 
     def choose_iact_location(self):
         """Configure activation storage and data flow flags based on layer position."""
@@ -895,6 +910,7 @@ class LayerParameters:
         # === Phase 1: Read layer configuration ===
         self.read_data_from_layer(layer)
         self.choose_iact_location()
+        self._check_pooling(params)
         self.psum_buffer_rows = self.iact_size_y
         if self.tile is not None:
             self._set_tile_shape()
@@ -947,6 +963,14 @@ class LayerParameters:
         y_size = self.iact_size_y + 2 * self.padding_y - self.strideY + 1
         self.iact_glb_writing_cycles = self.diff_iact_layer * y_size * x_size * self.channel_div_trans + 1
         if not is_depthwise and self.prev_layers and "concat" in self.prev_layers[0]:
+            # The converter changes to the second branch after a full RAM word.
+            branch_bytes = self.iact_size_x * self.iact_size_y * math.ceil(self.channels / 2)
+            if branch_bytes % 8 or branch_bytes <= 8:
+                raise ValueError(
+                    f"Layer '{self.layer_name}': each concatenated input has {branch_bytes} activations "
+                    f"({self.iact_size_x}x{self.iact_size_y}, {math.ceil(self.channels / 2)} channels); "
+                    "the hardware needs a multiple of 8 and more than 8."
+                )
             self.concat_limit = math.ceil((self.iact_size_x * self.iact_size_y * math.ceil(self.channels/2))/8) - 1
 
         # === Phase 7: Calculate timing parameters ===
@@ -1136,10 +1160,12 @@ class LayerParameters:
         constructor_rows = words // (self.iact_repetitions_per_write * self.diff_iact_layer)
         return min(rows, constructor_rows - 2 * self.padding_y), min(rows, constructor_rows)
 
-    def _split_rows(self, params, max_rows=None, needs=None):
+    def _split_rows(self, params, max_rows=None, needs=None, to_host=False):
         """Split the layer along y if its activations do not fit into the buffers.
 
         max_rows additionally limits the output rows of a tile, needs is the reason for that.
+        If tiles with pooling go to the host, they have an even number of rows, so that no
+        window lies in two tiles; the last row of an odd size is not computed.
 
         Returns the (first output row, rows) of every tile, or None if no split is needed.
         """
@@ -1159,9 +1185,13 @@ class LayerParameters:
 
         shapes = []
         row = 0
-        while row < self.psum_size_y:
-            rows = min(capacity - overlap if row else first_capacity - self.padding_y, self.psum_size_y - row)
-            rows = min(rows, max_rows or rows)
+        step = 2 if to_host and self.max_pooling else 1
+        total_rows = self.psum_size_y // step * step
+        while row < total_rows:
+            rows = min(capacity - overlap if row else first_capacity - self.padding_y, total_rows - row)
+            rows = min(rows, max_rows or rows) // step * step
+            if rows == 0:
+                raise ValueError(f"{needs}; with pooling a tile needs at least two output rows.")
             shapes.append((row, rows))
             row += rows
         logger.info("%s: split into %d tiles, (first output row, rows) = %s", needs, len(shapes), shapes)
@@ -1197,7 +1227,7 @@ class LayerParameters:
         """Whether the results of a layer do not fit into the psum buffer or, for the next layer, the iact buffer."""
         if psum_words > 1 << params.BUFFER_WIDTH_PSUM:
             return True
-        size = 1 if self.fully_connected else self.psum_size_x * self.psum_size_y
+        size = 1 if self.fully_connected else math.prod(self.result_size())
         # The packer may write one more RAM row of zeros behind the results.
         row = params.IACT_RAM_CELLS * params.IACT_RAM_CELLS_WORD_BITWIDTH // params.IACT_Bitwidth
         return bool(self.next_layers) and 2 * math.ceil(self.filters / 2) * size + row > params.iact_buffer_values()
@@ -1229,7 +1259,7 @@ class LayerParameters:
             self.needs_host_output = True
             return
 
-        row_shapes = self._split_rows(params) if make_row_tile else None
+        row_shapes = self._split_rows(params, to_host=to_host) if make_row_tile else None
         parts = self._split_filter_sets(params, total_sets)
         if to_host:
             # The psum buffer holds one tile. Fewer filter sets per tile cost nothing, fewer rows
@@ -1245,8 +1275,8 @@ class LayerParameters:
                 if capacity == 0:
                     raise ValueError(f"{needs}; already one output row needs {row_words}. Increase BUFFER_WIDTH_PSUM.")
                 if tile_rows > capacity:
-                    row_shapes = self._split_rows(params, max_rows=capacity, needs=needs)
-                    tile_rows = capacity
+                    row_shapes = self._split_rows(params, max_rows=capacity, needs=needs, to_host=to_host)
+                    tile_rows = max(r for _, r in row_shapes) if row_shapes else capacity
                 sets = min(sets, capacity // tile_rows)
                 parts = [(first, min(sets, total_sets - first)) for first in range(0, total_sets, sets)]
                 logger.info("%s: %d parts, (first filter set, sets) = %s", needs, len(parts), parts)
@@ -1540,54 +1570,6 @@ class LayerParameters:
         """Compute configuration parameters for an output-stationary GEMM layer."""
         self.write_dense_layer(layer_parameters, layer, params)
         self.gemm_mode = 1
-
-    def write_pooling_layer(self, layer_parameters, layer, params):
-        """Compute all configuration parameters for a Pooling layer."""
-        self.pooling_mode = 0 if "max" in layer.name else 1
-        self.input_shape = layer.input.shape
-        self.output_shape = layer.output.shape
-        self.skipIact = int(not (self.rel_layers.get("Host_Output") and self._input_from_host()))
-        self.skipWght = 1
-        self.skipPsum = 1
-        self.channels = self.input_shape[3]
-        self.max_pooling = 1
-        self.send_values_out = 1
-        self.strideX = layer.strides[0]
-        self.strideY = layer.strides[1]
-        self.iact_size_x = self.input_shape[1]
-        self.iact_size_y = self.input_shape[2]
-
-        self.computing_mx = [
-            [[[1] * params.PEs_X for _ in range(params.PEs_Y)] for _ in range(params.Clusters_Y)]
-            for _ in range(params.Clusters_X)
-        ]
-        self.diff_iact_layer = self.input_shape[3]
-
-        self.prev_layers = self.rel_layers["Previous_Layer"][self.layer_name]
-        next_layers = self.rel_layers["Next_Layer"][self.layer_name]
-        self.next_layers = next_layers
-
-        if next_layers:
-            next_layer_params = layer_parameters[next_layers[0]]
-            if ("dense" in next_layer_params.layer_name) and (self.pooling_mode == 0):
-                self.used_channels = 1
-            else:
-                self.used_channels = 4
-            self.diff_iact_layer_next_layer = next_layer_params.used_channels
-        else:
-            self.used_channels = 4
-
-        if self.pooling_mode == 0:
-            self.iact_converter_buffer_addr_max_cycles = math.ceil(
-                (self.iact_size_y * self.diff_iact_layer) / (self.strideY * 2)
-            )
-        else:
-            self.iact_converter_buffer_addr_max_cycles = math.ceil(self.diff_iact_layer / 2)
-
-        
-        logger.info("Prev_layer: %s", self.prev_layers[0])
-        if "concat" in self.prev_layers[0]:
-            self.concat_limit = math.ceil((self.iact_size_x * self.iact_size_y * math.ceil(self.channels/2))/4/8) - 1
 
     def print_layer_parameters(self, debug_file=None):
         """Print summary of computed layer parameters for debugging/analysis."""

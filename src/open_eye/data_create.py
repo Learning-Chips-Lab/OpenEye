@@ -28,8 +28,15 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
               the interlayer psum->iact write-back)
             - "Depthwise_Convolution": Depthwise 2D convolution layer
             - "FC": Fully connected (Dense) layer
-            - "Pooling": Conv2D followed by MaxPooling2D and another Conv2D
-            - "Pooling_OLD": Conv2D, MaxPooling2D, and Dense layer sequence
+            - "Conv_Pool": Conv2D with 2x2 max pooling as the last layer
+            - "Conv_Pool_Conv", "Conv_Pool_Conv_Pool_Conv": pooling between Conv2D layers
+            - "Conv_Conv_Pool_FC": one VGG block (two Conv2D, pooling) and a Dense layer
+            - "Pool_Concat": two branches with pooling, joined for another Conv2D
+            - "Concat_Pool": two branches, pooling behind the concatenation, another Conv2D
+            - "MaxPooling": Conv2D, 2x2 max pooling, Dense
+            - "AveragePooling": as "MaxPooling" with 4x4 average pooling (not supported by the hardware yet)
+            - "MNIST", "MLP", "VGG-16", "SqueezeNet": complete networks. VGG_INPUT_SIZE, VGG_ALPHA,
+              MLP_UNITS, SQUEEZENET_INPUT_SIZE and SQUEEZENET_ALPHA scale them down for short simulations
         filters (int): Number of output filters/channels for convolution layers
         kernelsize (int): Size of the convolution kernel (assumes square kernel)
         inputsize_x (int): Width of the input tensor
@@ -45,8 +52,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
 
     Note:
         - All convolution layers use "same" padding
-        - The "Pooling" and "Pooling_OLD" modes use hardcoded dimensions for
-          specific network architectures
+        - Max pooling is done by the conv layer before it, right after the quantization
         - Invalid layer_mode values will log an error and return an empty model
     """
     logger.debug("Start compiling.")
@@ -87,6 +93,36 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(inputsize_x, inputsize_y, channels), strides = strides))
             model.add(tf.keras.layers.MaxPooling2D(pool_size = (2, 2), strides=(2, 2), padding="valid"))
             model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(math.ceil(inputsize_x/2), math.ceil(inputsize_y/2), filters), strides = strides))
+
+        case "Conv_Pool":
+            # Pooling behind the last conv layer: the pooled results go to the host.
+            model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(inputsize_x, inputsize_y, channels), strides = strides))
+            model.add(tf.keras.layers.MaxPooling2D(pool_size = (2, 2), strides=(2, 2), padding="valid"))
+
+        case "Conv_Conv_Pool_FC":
+            # One VGG block: the first conv has no pooling, the second one has.
+            model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(inputsize_x, inputsize_y, channels), strides = strides))
+            model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", strides = strides))
+            model.add(tf.keras.layers.MaxPooling2D(pool_size = (2, 2), strides=(2, 2), padding="valid"))
+            model.add(tf.keras.layers.Flatten())
+            model.add(tf.keras.layers.Dense(units=outputsize, use_bias = True))
+
+        case "Pool_Concat" | "Concat_Pool":
+            # As Concat_Block with pooling in both branches or behind the concatenation, as in
+            # SqueezeNet. Max pooling works per channel, so both nets are the same for the hardware.
+            inputs = tf.keras.Input(shape=(inputsize_x, inputsize_y, channels), name="input_layer")
+            shared = tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", name="shared_initial_conv2d")(inputs)
+            branches = []
+            for name, kernel in (("path_A", (kernelsize_x, kernelsize_y)), ("path_B", (1, 1))):
+                branch = tf.keras.layers.Conv2D(filters, kernel, padding="same", name=f"{name}_conv2d")(shared)
+                if layer_mode == "Pool_Concat":
+                    branch = tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2), name=f"{name}_max_pooling2d")(branch)
+                branches.append(branch)
+            joined = tf.keras.layers.Concatenate(axis=-1, name="concat_paths")(branches)
+            if layer_mode == "Concat_Pool":
+                joined = tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2), name="joined_max_pooling2d")(joined)
+            outputs = tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", name="final_output_conv2d")(joined)
+            model = tf.keras.Model(inputs=inputs, outputs=outputs)
 
         case "Concat_Block":
             inputs = tf.keras.Input(shape=(inputsize_x, inputsize_y, channels), name="input_layer")
@@ -246,7 +282,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             y_axis = inputsize_y
             model.add(tf.keras.layers.Conv2D(
                 filters, 
-                (3, 3), 
+                (kernelsize_x, kernelsize_y),
                 padding="same",
                 input_shape=(x_axis, y_axis, channels), 
                 strides=strides
@@ -262,9 +298,8 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             model.add(tf.keras.layers.Flatten())
             model.add(tf.keras.layers.Dense(units=outputsize, use_bias = True))
         case "VGG-16":
-            alpha = 0.25
-            inputsize_x = 224
-            inputsize_y = 224
+            alpha = float(os.environ.get("VGG_ALPHA", 0.25))
+            inputsize_x = inputsize_y = int(os.environ.get("VGG_INPUT_SIZE", 224))
             channels = 4
             outputsize = 1000
             # Block 1
@@ -278,7 +313,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             model.add(tf.keras.layers.Conv2D(int(128 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2)))
             # Block 3
-            model.add(tf.keras.layers.Conv2D(int(256 * alpha), (3, 3), activation='relu', padding='same', input_shape=(inputsize_x, inputsize_y, channels)))
+            model.add(tf.keras.layers.Conv2D(int(256 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.Conv2D(int(256 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.Conv2D(int(256 * alpha), (3, 3), activation='relu', padding='same'))
             #model.add(tf.keras.layers.Conv2D(int(256 * alpha), (3, 3), activation='relu', padding='same'))
@@ -291,11 +326,8 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             #model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2)))
 
-            inputsize_x = 32
-            inputsize_y = 32
-            channels = 128
             # Block 5
-            model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same', input_shape=(inputsize_x, inputsize_y, channels)))
+            model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             #model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
             model.add(tf.keras.layers.Conv2D(int(512 * alpha), (3, 3), activation='relu', padding='same'))
@@ -347,8 +379,9 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
                     axis=-1, name=f"fire{fire_id}_concat"
                 )([expand_1x1, expand_3x3])
 
+            size = int(os.environ.get("SQUEEZENET_INPUT_SIZE", 224))
             inputs = tf.keras.Input(
-                shape=(224, 224, 4), name="input_layer"
+                shape=(size, size, 4), name="input_layer"
             )
 
             # Stem: conv1 (3x3, stride 2 in SqueezeNet 1.1) + 2x2 MaxPool
@@ -404,8 +437,9 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             model.add(tf.keras.layers.Flatten())
             #model.add(tf.keras.layers.Dense(input_shape=(1,1,inputsize_x), units=1000, use_bias = True))
             #model.add(tf.keras.layers.Dense(units=500, use_bias = True))
-            model.add(tf.keras.layers.Dense(units=1024, use_bias = True))
-            model.add(tf.keras.layers.Dense(units=1024, use_bias = True))
+            units = int(os.environ.get("MLP_UNITS", 1024))
+            model.add(tf.keras.layers.Dense(units=units, use_bias = True))
+            model.add(tf.keras.layers.Dense(units=units, use_bias = True))
             """
             model.add(tf.keras.layers.Flatten())
 

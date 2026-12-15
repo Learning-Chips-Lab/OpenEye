@@ -30,10 +30,6 @@ line.
 When set to ``1`` (default), generates named wire aliases for all arrays that would
 otherwise be invisible in VCD/FST waveform viewers:
 
-- ``pooling_stage_1_traces[0..7]``
-- ``pooling_stage_2_traces[0..3]``
-- ``pooling_stage_3_traces[0..1]``
-- ``pooling_stage_out_trace[0..31]`` (``pooling_regs``)
 - ``quantized_out_trace[0..7]`` (``quantized_value_reg``)
 
 Debug Ports

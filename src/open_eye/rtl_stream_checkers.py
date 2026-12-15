@@ -334,7 +334,7 @@ async def compare_quantized_output(dut, oep, layer_params, quantized_results):
         first, count = layer_params.output_filters
         results = results[first : first + count]
         if layer_params.tile:
-            first, count = layer_params.tile
+            first, count = (rows // (2 if layer_params.max_pooling else 1) for rows in layer_params.tile)
             results = results[:, :, first : first + count]
     quantized_results = results
     expected = quantized_output_words(oep, layer_params, quantized_results)
@@ -487,34 +487,6 @@ async def compare_stream_Dense(
         dump_psum_buffers(dut, oep)
         if psum_stream_counts:
             logger.info("psum_enable_o asserted cycles per bit: %s", dict(sorted(psum_stream_counts.items())))
-
-    cocotb.start_soon(set_input(ptp, dut.ready_dma_i, 0))
-
-    if debug_enabled:
-        txt_file.close()
-        storage_file.write(f"f: {f}\n")
-        storage_file.close()
-        logger.debug("POST")
-        logger.debug("f: %s\n", f)
-
-
-async def compare_stream_Pooling(
-    ptp, dut, layer_number, layer_repetition, layer_parameters, oep, les, dram, login_level, rel_layers
-):
-    """Await the pooling output stream completion."""
-    debug_enabled = logging.DEBUG >= login_level
-    txt_file = None
-    storage_file = None
-    if debug_enabled:
-        layer_dir = f"demo/layer_{layer_number}"
-        os.makedirs(layer_dir, exist_ok=True)
-        txt_file = open(f"{layer_dir}/output.txt", "w")
-        storage_file = open(f"{layer_dir}/storage_input.txt", "w")
-
-    f = 0
-    dut._log.info("Output Stream started")
-    while dut.enable_dma_o.value == 1:
-        await Timer(ptp.clk_cycle, unit=ptp.clk_cycle_unit)
 
     cocotb.start_soon(set_input(ptp, dut.ready_dma_i, 0))
 

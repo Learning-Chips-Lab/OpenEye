@@ -85,16 +85,12 @@ class DRAMContents:
                 dram_weights[name] = np.zeros(1, dtype=DRAM_DTYPE)
                 dram_bias[name] = np.empty(0, dtype=DRAM_DTYPE)
 
-            elif "pooling" in lname:
-                dram_weights[name] = np.zeros(1, dtype=DRAM_DTYPE)
-                dram_bias[name] = np.zeros(layer_param.output_shape[2], dtype=DRAM_DTYPE)
-
             elif "input" in lname or "add" in lname or "concat" in lname:
                 dram_weights[name] = np.empty(0, dtype=DRAM_DTYPE)
                 dram_bias[name] = np.empty(0, dtype=DRAM_DTYPE)
 
             # === FEATURE MAP INITIALIZATION ===
-            if "conv" in lname or "pooling" in lname:
+            if "conv" in lname:
                 dram_fmap[name] = [
                     np.zeros(
                         (layer_param.channels, layer_param.iact_size_x, layer_param.iact_size_y),
@@ -125,8 +121,7 @@ class DRAMContents:
                     np.zeros(
                         (
                             layer_parameters[prev_name].output_shape[3],
-                            layer_parameters[prev_name].output_shape[1],
-                            layer_parameters[prev_name].output_shape[2],
+                            *layer_parameters[prev_name].result_size(),
                         ),
                         dtype=DRAM_DTYPE,
                     )
@@ -139,10 +134,6 @@ class DRAMContents:
                 if "conv" in lname:
                     dram_fmap["Output"] = [
                         np.zeros((layer_param.filters, out_shape[1], out_shape[2]), dtype=DRAM_DTYPE)
-                    ]
-                elif "pooling" in lname:
-                    dram_fmap["Output"] = [
-                        np.zeros((layer_param.channels, out_shape[1], out_shape[2]), dtype=DRAM_DTYPE)
                     ]
                 elif "dense" in lname or "gemm" in lname or "matmul" in lname:
                     dram_fmap["Output"] = [np.zeros(layer_param.filters, dtype=DRAM_DTYPE)]

@@ -16,7 +16,7 @@ model (Keras / TFLite / ONNX)
 LayerParameters (layer_parameters.py)     <- mapping decisions per layer
         |
         v
-LayerMapper subclass (conv/dw/dense/pooling/gemm_mapper.py)
+LayerMapper subclass (conv/dw/dense/gemm_mapper.py)
    |         |          |
    v         v          v
 IactStream WghtStream PsumStream          <- per-datatype stream creators
@@ -41,7 +41,6 @@ Participating modules:
 | `conv_mapper.py` / `dw_mapper.py` | Row-stationary convolution / depthwise mappers. |
 | `dense_mapper.py` | Fully-connected mapper (K split across banks, output stationary in the PE psum SPad). |
 | `gemm_mapper.py` | Output-stationary GEMM mapper; dense layout plus `gemm_mode = 1`. |
-| `pooling_mapper.py` | Pooling layer configuration (uses the conv datapath in pooling mode). |
 | `iact_stream_mapper.py` | Input-activation stream creators (`Conv`, `Dense`, `Dw` variants). |
 | `wght_stream_mapper.py` | Weight stream creators; produce the two-level (address + data) SPad images. |
 | `psum_stream_mapper.py` | Bias / partial-sum stream creators. |

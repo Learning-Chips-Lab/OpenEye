@@ -399,7 +399,8 @@ Supported Layer Types
 All frameworks must use these supported operations:
 
 - **Convolution**: 2D convolution (Conv2D) with optional ReLU activation
-- **MaxPooling**: 2D max pooling (MaxPool2D)
+- **MaxPooling**: 2D max pooling (MaxPool2D), 2x2 with stride 2, directly after a Conv2D
+  or a concatenation of Conv2D layers
 - **Dense/Linear**: Fully connected layers
 - **Flatten**: Reshape to 1D (implicit in some frameworks)
 - **ReLU**: Rectified Linear Unit activation

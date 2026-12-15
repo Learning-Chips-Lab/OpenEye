@@ -22,7 +22,8 @@ def tile_region(layer_params, part):
     filters = part.output_filters or (0, int(layer_params.filters))
     if layer_params.fully_connected:
         return filters, (0, 1)
-    return filters, part.tile or (0, int(layer_params.psum_size_y))
+    first_row, rows = part.tile or (0, int(layer_params.psum_size_y))
+    return filters, (first_row // 2, rows // 2) if layer_params.max_pooling else (first_row, rows)
 
 
 def unpack_packet(words, params, layer_params, part):
@@ -32,7 +33,7 @@ def unpack_packet(words, params, layer_params, part):
     values = np.frombuffer(b"".join(int(w).to_bytes(width, "little") for w in words), dtype=np.int8)
     if layer_params.fully_connected:
         return values[:filters].reshape(filters, 1, 1)
-    size_x = int(layer_params.psum_size_x)
+    size_x = layer_params.result_size()[0]
     pairs = math.ceil(filters / 2)
     values = values[: 2 * pairs * rows * size_x].reshape(pairs, rows, size_x, 2)
     return values.transpose(0, 3, 2, 1).reshape(2 * pairs, size_x, rows)[:filters]
@@ -40,7 +41,7 @@ def unpack_packet(words, params, layer_params, part):
 
 def assemble_layer(packets, params, layer_params):
     """Join the packets of all transmissions, in the order of sending, into [filter][x][y] (dense: [filter])."""
-    size_x, size_y = (1, 1) if layer_params.fully_connected else (layer_params.psum_size_x, layer_params.psum_size_y)
+    size_x, size_y = (1, 1) if layer_params.fully_connected else layer_params.result_size()
     result = np.zeros((int(layer_params.filters), int(size_x), int(size_y)), dtype=np.int64)
     for index, words in enumerate(packets):
         part = layer_params.for_transmission(index)

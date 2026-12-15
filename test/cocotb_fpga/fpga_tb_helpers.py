@@ -27,9 +27,6 @@ FSM_STATES = {
     9: "WAIT_CYCLE",
     10: "WAIT_FOR_RESULTS",
     11: "RECEIVE_PSUMS_TO_IACT",
-    12: "MAXPOOLING_READ",
-    13: "MAXPOOLING_SEND",
-    14: "MAXPOOLING_WAIT",
 }
 
 
@@ -128,9 +125,6 @@ def start_debug_monitors(ptp, dut, openeye_parameter):
     if env.get("TRACE_PSUM_CAPTURE"):
         cocotb.start_soon(rtl_test_utils.trace_psum_capture(ptp, dut, openeye_parameter))
         cocotb.start_soon(rtl_test_utils.trace_bias_load(ptp, dut, openeye_parameter))
-
-    if env.get("TRACE_POOLING"):
-        cocotb.start_soon(rtl_test_utils.trace_pooling(ptp, dut, max_lines=4000))
 
     if env.get("TRACE_ALL_PE"):
         cocotb.start_soon(rtl_test_utils.trace_all_pe_states(ptp, dut, openeye_parameter, max_lines=4000))

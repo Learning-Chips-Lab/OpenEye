@@ -66,7 +66,6 @@ async def _execute_single_artifact(
     layer_name = art.layer_name
     layer_number = art.layer_number
     l_type = str(lpar.layer_name)
-    is_pooling = "pooling" in l_type
 
     if isolated_trial and lpar.use_layer_on_hw:
         logger.info(
@@ -147,8 +146,8 @@ async def _execute_single_artifact(
                 )
 
             # A mismatch raises inside the check task, which fails the test right away.
-            check_operands = pe_operand_check_enabled() and openeye_parameter.SPARSITY_EN == 0 and not is_pooling
-            check_psums = pe_psum_check_enabled() and not is_pooling
+            check_operands = pe_operand_check_enabled() and openeye_parameter.SPARSITY_EN == 0
+            check_psums = pe_psum_check_enabled()
             pe_reference = None
             if check_operands or check_psums:
                 pe_reference = rtl_test_utils.build_pe_psum_reference(
@@ -189,30 +188,29 @@ async def _execute_single_artifact(
                 assert rtl_test_utils.compare_iact_stream_storage(
                     dut, sent["iact"], openeye_parameter
                 ), f"iact stream not stored correctly in BUFFER_A (layer {layer_name})"
-                if not is_pooling:  # pooling has neither weights nor psums
-                    result_groups = ()
-                    if is_tiled and layer_repetition > 0 and part.output_filters is None:
-                        # The finished tiles have replaced their biases by results.
-                        if len(finished_tiles) == layer_repetition:
-                            results_ok, result_groups = rtl_test_utils.compare_tile_results(
-                                dut, openeye_parameter, finished_tiles, art.ref_results
-                            )
-                            assert results_ok, f"results of finished tiles are wrong in psum buffers (layer {layer_name})"
-                        else:
-                            result_groups = None
-                    assert rtl_test_utils.compare_wght_stream_storage(
-                        dut, sent["wght"], openeye_parameter
-                    ), f"wght stream not stored correctly in wght_buffer (layer {layer_name})"
-                    if result_groups is None:
-                        logger.warning("Psum check after tile %d: no PE reference, skipping.", layer_repetition + 1)
+                result_groups = ()
+                if is_tiled and layer_repetition > 0 and part.output_filters is None:
+                    # The finished tiles have replaced their biases by results.
+                    if len(finished_tiles) == layer_repetition:
+                        results_ok, result_groups = rtl_test_utils.compare_tile_results(
+                            dut, openeye_parameter, finished_tiles, art.ref_results
+                        )
+                        assert results_ok, f"results of finished tiles are wrong in psum buffers (layer {layer_name})"
                     else:
-                        assert rtl_test_utils.compare_psum_stream_storage(
-                            dut,
-                            sent["psum"],
-                            openeye_parameter,
-                            fully_connected=bool(getattr(lpar, "fully_connected", 0)),
-                            result_groups=result_groups,
-                        ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
+                        result_groups = None
+                assert rtl_test_utils.compare_wght_stream_storage(
+                    dut, sent["wght"], openeye_parameter
+                ), f"wght stream not stored correctly in wght_buffer (layer {layer_name})"
+                if result_groups is None:
+                    logger.warning("Psum check after tile %d: no PE reference, skipping.", layer_repetition + 1)
+                else:
+                    assert rtl_test_utils.compare_psum_stream_storage(
+                        dut,
+                        sent["psum"],
+                        openeye_parameter,
+                        fully_connected=bool(getattr(lpar, "fully_connected", 0)),
+                        result_groups=result_groups,
+                    ), f"psum stream not stored correctly in psum buffers (layer {layer_name})"
 
             if part.quantize_output:
                 output_ok, words = await rtl_test_utils.compare_quantized_output(
@@ -263,21 +261,6 @@ async def _execute_single_artifact(
                 elif "dense" in l_type:
                     await cocotb.start_soon(
                         rtl_test_utils.compare_stream_Dense(
-                            ptp,
-                            dut,
-                            layer_number,
-                            layer_repetition,
-                            part,
-                            openeye_parameter,
-                            layer_es,
-                            dram,
-                            log_level,
-                            rel_layers,
-                        )
-                    )
-                elif "pooling" in l_type:
-                    await cocotb.start_soon(
-                        rtl_test_utils.compare_stream_Pooling(
                             ptp,
                             dut,
                             layer_number,

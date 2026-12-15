@@ -123,6 +123,8 @@ def create_vh_file(openeye_parameter: object, filename: str = 'parameters.vh',
             txt_file.write(f"parameter LIMIT_SIZE_WGHT = {openeye_parameter.LIMIT_SIZE_WGHT},\n")
             txt_file.write(f"parameter LIMIT_SIZE_PSUM = {openeye_parameter.LIMIT_SIZE_PSUM},\n")
             txt_file.write(f"parameter DEPTHWISE_ENABLED = {openeye_parameter.DEPTHWISE_ENABLED},\n")
+            txt_file.write(f"parameter MAX_POOLING = {openeye_parameter.MAX_POOLING},\n")
+            txt_file.write(f"parameter AVERAGE_POOLING = {openeye_parameter.AVERAGE_POOLING},\n")
             
     else:
         with open(filename, 'w') as txt_file:

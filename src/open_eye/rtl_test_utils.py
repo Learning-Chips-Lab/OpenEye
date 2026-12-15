@@ -63,7 +63,6 @@ from open_eye.rtl_debug_monitors import (
     trace_pe_spads,
     trace_pe_wght_addrs,
     trace_pe_wght_writes,
-    trace_pooling,
     trace_psum_capture,
     trace_psum_capture_slices,
     trace_ram_writes,
@@ -99,5 +98,4 @@ from open_eye.rtl_stream_checkers import (
     compare_stream_Conv,
     compare_stream_Dense,
     compare_stream_Dw,
-    compare_stream_Pooling,
 )

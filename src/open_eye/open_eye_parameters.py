@@ -216,6 +216,11 @@ class OpenEyeParameters(object):
             self.QUANT_AMOUNT = 1024  
         # Send the output of the last layer quantized (8 bit) instead of as psums
         self.QUANTIZE_OUTPUT = int(os.getenv("QUANTIZE_OUTPUT") or 0)
+        # Pooling hardware behind the quantizers: 1 builds it, 0 leaves it out
+        self.MAX_POOLING = int(os.getenv("MAX_POOLING") or 1)
+        self.AVERAGE_POOLING = int(os.getenv("AVERAGE_POOLING") or 0)
+        if self.AVERAGE_POOLING:
+            raise ValueError("AVERAGE_POOLING=1: average pooling is not implemented yet.")
         # Number of parallel rewrites to next layer
         try:
             self.TRANS_WORDS = int(os.getenv("TRANS_WORDS"))

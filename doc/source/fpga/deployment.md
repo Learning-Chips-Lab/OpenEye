@@ -73,8 +73,9 @@ interface expected by `LayerParameters`.
 `LayerParameters` computes, per layer, how the computation is tiled
 onto the cluster array: how many transmissions ("repetitions") are
 needed, which PEs and routers are used, and the refresh schedule. The
-layer mappers (`conv_mapper.py`, `dense_mapper.py`, `dw_mapper.py`,
-`pooling_mapper.py`) then generate the actual DMA word streams.
+layer mappers (`conv_mapper.py`, `dense_mapper.py`, `dw_mapper.py`)
+then generate the actual DMA word streams. Max pooling is an option of the
+conv layer before it and has no mapper.
 
 Each transfer (one layer repetition) is the concatenation of six
 sections, in the order the hardware consumes them:
@@ -92,7 +93,7 @@ post-processing parameters.
 Not every layer produces a readback. The wrapper chains layers on-chip
 where possible: quantized psums are written back into the URAM iact
 double-buffer as next-layer activations (`RECEIVE_PSUMS_TO_IACT`), and
-2x2 max-pooling runs inside the wrapper (`MAXPOOLING_READ/SEND`). Only
+2x2 max-pooling runs on the way there (`pooling_unit`). Only
 the final layer (or an explicit spill) crosses the DMA boundary
 outward.
 

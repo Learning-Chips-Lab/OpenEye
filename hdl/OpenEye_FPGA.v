@@ -133,6 +133,8 @@ module OpenEye_FPGA #(
       parameter LIMIT_SIZE_WGHT = 12,
       parameter LIMIT_SIZE_PSUM = 12,
       parameter DEPTHWISE_ENABLED = 0,
+      parameter MAX_POOLING = 1,      // 1: build the 2x2 max pooling behind the quantizers
+      parameter AVERAGE_POOLING = 0,  // reserved, average pooling is not implemented yet
   `else
     `include "parameters_FPGA.vh"
       // Defaultvalues
@@ -222,13 +224,8 @@ module OpenEye_FPGA #(
     //Enable Traces for unpacked arrays
     parameter UNPACKED_TRACES_ENABLED = 1,
 
-    //Pooling Features
-    parameter MAX_POOLING = 1,
-    parameter AVERAGE_POOLING = 0,
-    parameter RING_BUF_POOL_ADDR = 8,
-
-    //Channels per word
-    parameter CHANNELS_PER_WORD = 2,
+    //Address width of the line buffer for max pooling (layer width <= 2 << POOL_LINE_ADDR)
+    parameter POOL_LINE_ADDR = 8,
 
     //Quantization Width
     parameter integer OFFSET_WIDTH = 8,
@@ -405,7 +402,6 @@ reg [1023:0] fst_path;
   reg [$clog2(NUM_GLB_PSUM)-1:0] fsm_psum_r;           // Current psum GLB index during psum output; used by PSUM FSM.
   reg [$clog2(NUM_GLB_PSUM)-1:0] fsm_psum_r_q;         // One-cycle delayed fsm_psum_r; compensates for the pipelined RAM read in PSUM_SEND_RESULTS.
   reg results_ready;                                   // Local flag (combinatorial inside always block): AND of all active psum_enable_o or psum_ready_o signals.
-  reg [CYCLE_WIDTH-1:0] finished_cycles_iact;                     // Count of completed iact delivery iterations; used as address base in MAXPOOLING_SEND.
   reg reset_cycle;                                     // Pulse that resets all iteration counters (current_cycle, iact_cycle_count, etc.) to 0.
   wire send_data_out;                                  // When 1: final results go directly to DMA output (PSUM_SEND_RESULTS). When 0: quantize and loop back as next-layer iact.
   wire [7:0] iact_x_line_repetitions;                  // How many times each iact x-line is reused across cluster columns (from dma_storage).
@@ -554,9 +550,8 @@ reg [1023:0] fst_path;
   wire [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_output;                               // Value choose_iact_buffer should take when psums are being written back as activations (from dma_storage).
   wire fully_connected_layer;                                   // When 1: layer is a fully-connected (FC) layer; modifies iact packing and weight/psum addressing (from dma_storage).
   wire dw_mode;                                                 // When 1: layer is a depthwise convolution (DW) layer; modifies pe calculations.
-  wire pooling;                                             // When 1: skip compute; instead run a 2×2 max-pool on the iact buffer (from dma_storage).
+  wire pooling;                                             // 1: 2x2 max pooling of the quantized results (from dma_storage).
   reg [            BRANCHES_WIDTH-1:0] iact_buffer_addr_reg      [IACT_RAM_CELLS-1:0]; // Per-cell read/write address; advanced by the sliding-window logic in CONVERT_IACT.
-  reg [            BRANCHES_WIDTH-1:0] buffer_addr_temp_reg; // Saved address snapshot used to restart a cell's address in MAXPOOLING_SEND.
 
   // -----------------------------------------------------------------------
   // Iact Stream Constructor Control
@@ -689,7 +684,6 @@ reg [1023:0] fst_path;
   //                                                          ├─(skipPsum)──► GET_QUANTIZE
   //                                                          └─► GET_BIAS ──► GET_QUANTIZE
   //                                                                             └─► GET_OFFSET
-  //                                                                                  ├─(pooling)─► MAXPOOLING_READ ─► MAXPOOLING_SEND ─► GET_PARAMETERS
   //                                                                                  └─► START_CONVERTER ─► CONVERT_IACT ─► WAIT_CYCLE
   //                                                                                                                             ├─(send_data_out)─► WAIT_FOR_RESULTS ─► GET_PARAMETERS
   //                                                                                                                             └─► RECEIVE_PSUMS_TO_IACT ─(PSUM_IDLE)─► GET_PARAMETERS
@@ -707,9 +701,6 @@ reg [1023:0] fst_path;
   localparam WAIT_CYCLE           = 4'd9; // Allow the iact converter pipeline to drain (16 extra cycles); pulse send_data_reg to start the weight-send process.
   localparam WAIT_FOR_RESULTS     = 4'd10; // Wait while OpenEye_Parallel computes; count iterations via current_cycle; transition to GET_PARAMETERS on last_data_o.
   localparam RECEIVE_PSUMS_TO_IACT= 4'd11; // Receive quantized psums from the PSUM FSM and write them into the iact double-buffer as next-layer activations.
-  localparam MAXPOOLING_READ      = 4'd12; // Read 2×2 pixel groups from the iact buffer; accumulate running max in pooling_regs via a 3-stage comparator tree.
-  localparam MAXPOOLING_SEND      = 4'd13; // Write max-pooled results from pooling_regs back into the iact buffer cells for subsequent processing.
-  localparam MAXPOOLING_WAIT      = 4'd14;
 
   // PSUM FSM State Encoding
   // The PSUM FSM (fsm_psum_current_state) runs concurrently with the main FSM
@@ -1314,29 +1305,9 @@ end
 
   // --- Iact buffer address counters (main FSM Process 6) ---
   reg [15:0] select_ram_counter;  // Counts which of the 32 RAM_SP cells is currently being addressed
-  reg [15:0] select_ram_counter2;  // Counts which of the 32 RAM_SP cells is currently being addressed
-                                  // during GET_IACT, CONVERT_IACT, RECEIVE_PSUMS_TO_IACT, and MAXPOOLING.
+                                  // during GET_IACT, CONVERT_IACT and RECEIVE_PSUMS_TO_IACT.
   reg [ 7:0] select_ram_offset;   // Additional offset into the active RAM cell address (within one cell).
                                   // (used when packing multiple iact bytes into one word).
-
-  // --- Max-pooling pipeline registers (MAXPOOLING_READ state) ---
-  // A 3-stage pipelined comparator tree reduces a 2×2 input region (32 candidate bytes)
-  // to a single maximum byte value stored back into the iact buffer.
-  //   pooling_regs[0..31]  - running-maximum accumulators; one per output pixel;
-  //                          initialised to -128 at reset and updated each read cycle.
-  //   pooling_stage_1[0..7]- first pipeline compare level: 32→8 values.
-  //   pooling_stage_2[0..3]- second level: 8→4 values.
-  //   pooling_stage_3[0..1]- third level: 4→2 values.
-  reg signed  [                   7:0] pooling_regs          [31:0];
-  reg                                  pooling_buffer_enable;
-  reg                                  set_pointer_start;
-  reg signed  [DATA_IACT_BITWIDTH-1:0] pooling_buffer_new    [CHANNELS_PER_WORD-1:0];
-  wire signed [DATA_IACT_BITWIDTH-1:0] pooling_buffer_old    [CHANNELS_PER_WORD-1:0];
-  reg signed  [DATA_IACT_BITWIDTH-1:0] pooling_buffer_old_q  [CHANNELS_PER_WORD-1:0];
-  reg signed  [                   7:0] pooling_stage_1       [3:0];  // Pipeline stage 1: 32→8 max.
-  reg signed  [                   7:0] pooling_stage_2       [1:0];  // Pipeline stage 2: 8→4 max.
-  reg signed  [                   7:0] pooling_stage_3       ;  // Pipeline stage 3: 4→2 max.
-  reg [IACT_RAM_CELLS_WORD_BITWIDTH*IACT_RAM_CELLS-1:0] iact_buffer_data_pool_temp;             // Temp reg from iact_buffer_data_r.
 
   // --- Per-filter quantization parameters (loaded in GET_QUANTIZE / GET_OFFSET) ---
   // Quantization formula applied in SEND_PSUM_TO_IACT state:
@@ -1406,6 +1377,10 @@ end
   reg        [             (2*DATA_IACT_BITWIDTH)-1:0] iact_input_window_q2;
   reg        [                                  1-1:0] psum_to_iact_offset; 
   reg        [                                  1-1:0] psum_to_iact_offset_q; 
+  // Groups of the packer that are stored or sent, see pooling_unit_inst
+  wire                                                   result_valid;
+  wire [DATA_IACT_BITWIDTH*WRITEBACK_WORDS-1:0]          result_data;
+  wire                                                   packer_flush;
   reg        [                                    1:0] test_reg; 
 
   reg fc_storage_valid_q, fc_storage_valid_q2;
@@ -1534,24 +1509,12 @@ end
   //    On last_data_o (from PSUM FSM): decides next state:
   //      -> GET_PARAMETERS  if this was the final layer iteration.
   //      -> RECEIVE_PSUMS_TO_IACT  if results feed the next layer.
-  //      -> MAXPOOLING_READ  if max-pooling is enabled.
   //
   //  RECEIVE_PSUMS_TO_IACT
   //    Reads quantized results from quantized_value_reg (written by PSUM FSM)
   //    and packs them back into the iact double-buffer for the next layer.
   //    Manages select_ram_counter and byte-packing within 64-bit words.
   //    Transitions back to GET_PARAMETERS (or loops for multi-pass layers).
-  //
-  //  MAXPOOLING_READ
-  //    Reads the current iact buffer contents through the pooling pipeline:
-  //      pooling_stage_1/2/3/4 -> pooling_regs[].
-  //    Advances select_ram_counter over all active cells.
-  //    Transitions to MAXPOOLING_SEND when all cells read.
-  //
-  //  MAXPOOLING_SEND
-  //    Writes pooling_regs[] results back into the iact buffer at the
-  //    reduced (pooled) addresses.
-  //    Transitions to GET_PARAMETERS when done.
   //
   // reset_cycle: a flag set by any state when a layer-internal iteration
   //   needs to restart (e.g. multi-pass weight reuse); clears most counters.
@@ -1581,7 +1544,6 @@ end
       wght_buffer_wr_addr                <= 0;
       wght_buffer_en_w                   <= 0;
       wght_buffer_data_w                 <= 0;
-      finished_cycles_iact               <= 0;
       // iact converter
       iact_out_reg                       <= 0;
       iact_ready                         <= 0;
@@ -1595,30 +1557,12 @@ end
       iact_channels_counter              <= 0;
       reset_cycle                        <= 0;
       select_ram_counter                 <= 0;
-      select_ram_counter2                <= 0;
       iact_converter_cycles              <= 0;
       iact_converter_buffer_addr_cycles  <= 0;
       send_data_reg                      <= 0;
       write_dma_en                       <= 0;
       dma_data_i                         <= 0;
-      // Pooling
-      iact_buffer_data_pool_temp         <= 0;
-      pooling_buffer_enable              <= 0;
       concat_cnt                         <= 0;
-      for (a = 0; a < CHANNELS_PER_WORD; a = a + 1) begin
-        pooling_buffer_new[a] <= 0;
-        pooling_buffer_old_q[a] <= 0;
-      end
-      for (a = 0; a < 32; a = a + 1) begin
-        pooling_regs[a] <= -128;
-      end
-      for (a = 0; a < 4; a = a + 1) begin
-        pooling_stage_1[a] <= 0;
-      end
-      for (a = 0; a < 2; a = a + 1) begin
-        pooling_stage_2[a] <= 0;
-      end
-        pooling_stage_3 <= 0;
       quant_reg       <= 0;
 
       for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
@@ -1628,7 +1572,6 @@ end
         iact_buffer_en_w[a]      <= 0;
         iact_buffer_addr_reg[a]  <= 0;
       end
-      buffer_addr_temp_reg         <= 0;
       iact_buffer_data_w           <= 0;
       choose_iact_buffer           <= 0;
       choose_iact_buffer_storage   <= 0;
@@ -1643,7 +1586,6 @@ end
       iact_to_psum_storage_counter <= 0;
       iact_to_psum_start_shifting  <= 0;
       iact_to_psum_start_shifting_q<= 0;
-      set_pointer_start            <= 0;
       current_x                    <= 0;
       current_y                    <= 0;
       relative_pos                 <= 0;
@@ -1658,9 +1600,6 @@ end
       psum_to_iact_offset          <= 0;
       psum_to_iact_offset_q        <= 0;
     end else begin
-      for (a = 0; a < CHANNELS_PER_WORD; a = a + 1) begin
-        pooling_buffer_old_q[a] <= pooling_buffer_old[a];
-      end
       iact_input_window_q2 <= iact_input_window_q[15:0];
       fc_storage_valid_q <= 0;
       fc_storage_valid_q2 <= fc_storage_valid_q;
@@ -1691,7 +1630,7 @@ end
         // - Asserts ready_dma_o and status_reg_enable_reg.
         // - Sets reset_cycle on the first cycle to clear counters from the
         //   previous layer; clears it once DMA data arrives.
-        // - Clears pooling_regs, quant arrays, buffer addresses.
+        // - Clears quant arrays, buffer addresses.
         // - Cycles 0-3 (fsm_cycle 0-3): writes each 64-bit DMA word to
         //   dma_storage via write_dma_en.
         //   Cycle 3 also latches padding = (kernel_size-1)/2.
@@ -1711,7 +1650,6 @@ end
           reset_cycle                  <= 1;
           buffer_addr_lower_limit      <= 0;
           buffer_addr_upper_limit      <= 0;
-          set_pointer_start            <= 0;
           limit_increase_reg           <= 0;
           iact_to_psum_trans_counter   <= 0;
           iact_to_psum_x_pos_counter   <= 0;
@@ -1724,27 +1662,7 @@ end
             iact_buffer_en_w[a]      <= 0;
             iact_buffer_addr_reg[a]  <= 0;
           end
-          buffer_addr_temp_reg <= 0;
           iact_buffer_data_w   <= 0;
-          if (AVERAGE_POOLING == 1) begin
-            for (a = 0; a < 4; a = a + 1) begin
-              pooling_stage_1[a] <= 0;
-            end
-            for (a = 0; a < 2; a = a + 1) begin
-              pooling_stage_2[a] <= 0;
-            end
-          end else begin
-            for (a = 0; a < 32; a = a + 1) begin
-              pooling_regs[a] <= -128;
-            end
-            for (a = 0; a < 4; a = a + 1) begin
-              pooling_stage_1[a] <= -128;
-            end
-            for (a = 0; a < 2; a = a + 1) begin
-              pooling_stage_2[a] <= -128;
-            end
-              pooling_stage_3 <= -128;
-          end
           quant_reg       <= 0;
           write_dma_en    <= 0;
           if (enable_dma_i_reg) begin
@@ -1807,15 +1725,12 @@ end
         // - Latches iact_size_c = iact_channels_per_pe * iact_channel_max_cycles
         //   (FC: multiplied by NUM_GLB_WGHT for full row sweep).
         // - Latches psum_x_with_add_up = psum_size_x + add_up.
-        // - pooling mode: asserts read-enable for all buffer cells so
-        //   the converter buffer is pre-warmed.
         //
         // While enable_dma_i_reg: counts fsm_cycle over the expected router
         // word count (FSM_CEIL_IACT_RTR_CCLS + WGHT + PSUM - 1).
         // On the last word:
         // - Clears fsm_cycle, deasserts status_reg_enable_reg.
-        // - Transitions: GET_IACT normally; GET_WGHT if skipIact; GET_OFFSET
-        //   if pooling (no iact load needed, jump straight to pooling).
+        // - Transitions: GET_IACT normally; GET_WGHT if skipIact.
         // -------------------------------------------------------------------
         GET_ROUTER_CONFIG: begin
           status_reg_enable_reg <= 0;
@@ -1834,10 +1749,6 @@ end
               end else begin
                 fsm_current_state   <= GET_WGHT;
                 wght_buffer_wr_addr <= ~0;
-              end
-              if (pooling & skipIact_reg) begin
-                ready_dma_o       <= 0;
-                fsm_current_state <= GET_QUANTIZE;
               end
             end
           end
@@ -2006,8 +1917,6 @@ end
         // - Initialises overhang_counter = overhang_discrepancy (fractional
         //   cell accumulator seeded from GET_BIAS computation).
         // - Asserts ready_dma_o; clears wght_buffer_en_w.
-        // - pooling: deasserts ready_dma_o and asserts all buffer read
-        //   enables (pooling pass doesn't need DMA input here).
         // - On each enable_dma_i_reg pulse:
         //   * Increments fsm_cycle.
         //   * Unpacks two quant entries from the 64-bit DMA word:
@@ -2027,15 +1936,6 @@ end
           // GET_BIAS and GET_WGHT do this too, but may be skipped.
           wght_buffer_wr_addr <= 0;
           for (a = 0; a < IACT_RAM_CELLS; a=a+1) iact_buffer_en_w[a] <= 0;
-          if (pooling_mode == 0) begin
-            for (a = 0; a < CHANNELS_PER_WORD; a = a + 1) begin
-              pooling_buffer_new[a] <= -128;
-            end
-          end else begin
-            for (a = 0; a < CHANNELS_PER_WORD; a = a + 1) begin
-              pooling_buffer_new[a] <= 0;
-            end
-          end
           if (enable_dma_i_reg) begin
             fsm_cycle <= fsm_cycle + 1;
             quant_reg[0+:DMA_BITWIDTH] <= data_dma_i_reg;
@@ -2043,37 +1943,12 @@ end
               quant_reg[(a+1)*DMA_BITWIDTH+:DMA_BITWIDTH] <= quant_reg[a*DMA_BITWIDTH+:DMA_BITWIDTH];
             end
           end
-          if (pooling) begin
-            ready_dma_o <= 0;
-            for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-              iact_buffer_en_r[a] <= 1;
-              iact_buffer_addr_reg[a] <= 0;
-            end
-            pooling_buffer_enable <= 1;
-          end
           if ((fsm_cycle == QUANT_TRANS_CYCLES - 1) & enable_dma_i_reg) begin
             ready_dma_o           <= 0;
             fsm_cycle             <= 0;
-            pooling_buffer_enable <= 0;
             fsm_last_state        <= GET_QUANTIZE;
             fsm_current_state     <= START_CONVERTER;
             buffer_addr_upper_limit <= initial_upper_limit;
-            if (pooling) begin
-              fsm_cycle            <= 2;
-              fsm_current_state    <= MAXPOOLING_READ;
-              select_ram_counter   <= 0;
-              select_ram_counter2  <= 0;
-              buffer_addr_temp_reg <= -1;
-              iact_buffer_data_w   <= 0;
-              // pooling_buffer_enable above pulses every layer's GET_QUANTIZE
-              // (not just pooling ones), which drives the running-max ring
-              // buffer's ready_i and drifts its read/write pointers before
-              // this layer's own pooling pass ever starts. The single
-              // set_pointer_start reset in MAXPOOLING_SEND only fires when
-              // leaving a pooling layer, so it does not protect against that
-              // drift. Reset again right here, before the first real push.
-              set_pointer_start    <= 1;
-            end
           end
         end
         
@@ -2302,6 +2177,7 @@ end
         //   complete bank row when the storage counter wraps.
         // - After PSUM_IDLE, flushes the remaining groups before returning
         //   to GET_PARAMETERS for the next layer.
+        // - max_pooling = 1: pooling_unit reduces the groups (packed_data) before they are stored or sent.
         // - quantize_output = 1: the packed groups go to the host (psum_pipeline)
         //   instead of the activation RAM; quant_stall holds this state.
         // -------------------------------------------------------------------
@@ -2332,8 +2208,8 @@ end
             fsm_cycle                  <= fsm_cycle + 1;
             iact_to_psum_trans_counter <= iact_to_psum_trans_counter + 1;
 
-            if (iact_to_psum_start_shifting_q) begin
-              iact_buffer_data_w[(((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1)*(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)+:(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)] <= iact_to_psum_shift_reg_q[0+:(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)];
+            if (result_valid) begin
+              iact_buffer_data_w[(((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1)*(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)+:(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)] <= result_data;
               for (b = 0; b < ((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1; b=b+1) begin
                 iact_buffer_data_w[(((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1-(b+1))*(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)+:(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)] <=
                 iact_buffer_data_w[(((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1-b)*(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)+:(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)];
@@ -2414,7 +2290,7 @@ end
               end
             end
           end
-          if ((fsm_psum_current_state == PSUM_IDLE) & (fsm_cycle >= 1)) begin
+          if (packer_flush) begin
             iact_to_psum_storage_counter <= iact_to_psum_storage_counter + 1;
             if (iact_to_psum_storage_counter == ((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1) begin
               iact_to_psum_storage_counter <= 0;
@@ -2474,233 +2350,6 @@ end
           end
         end
 
-        // -------------------------------------------------------------------
-        // MAXPOOLING_READ
-        // Implements a 2×2 max-pool pass directly over the iact buffer.
-        // Each "pixel group" is compared through a 3-stage pipelined tree:
-        //   stage_1[0..7] -> stage_2[0..3] -> stage_3[0..1] -> pooling_regs
-        //
-        // Entered with fsm_cycle = 2 (pre-loaded by GET_OFFSET).
-        //
-        // Per 5-cycle loop (one pixel group at position iact_converter_cycles):
-        // - Cycles 2-4: advance select_ram_counter (0..1) and
-        //   (0..iact_size_x-1).
-        // - Feeds pooling_stage_1[0..7] from iact_buffer_data_r using a
-        //   2×2 spatial window: word × line indexing with stride iact_size_x.
-        // - Pipeline stages 1-3 execute every cycle (registered):
-        //     stage_2[a] = max(stage_1[2a], stage_1[2a+1])
-        //     stage_3[a] = max(stage_2[2a], stage_2[2a+1])
-        // - At cycle 5 (fsm_cycle == 5): compare stage_3[0] and stage_3[1]
-        //   against pooling_regs[iact_converter_cycles+b] (running max update).
-        //   Also advance iact_converter_cycles by stride_x.
-        // - Address window update (cycles >= 3, select_ram_counter == 0 or 1):
-        //   shifts buffer_addr_upper_limit and individual cell addresses.
-        //   Saved in buffer_addr_temp_reg for MAXPOOLING_SEND.
-        // - Exit: when iact_converter_cycles reaches 32-2 (all positions scanned),
-        //   resets counters and transitions to MAXPOOLING_SEND.
-        // -------------------------------------------------------------------
-        MAXPOOLING_READ: begin
-          //Counting and setting inputs for reading values
-
-          // One-cycle pulse from GET_QUANTIZE above; clear it once seen.
-          set_pointer_start <= 0;
-
-          //Ending Condition
-          if ((iact_converter_cycles == iact_size_x & (AVERAGE_POOLING == 0)) |
-              ((iact_converter_cycles == (8 - 1) & (AVERAGE_POOLING == 1)))) begin
-            fsm_cycle               <= 0;
-            iact_converter_cycles   <= 0;
-            fsm_last_state          <= MAXPOOLING_READ;
-            fsm_current_state       <= MAXPOOLING_SEND;
-            buffer_addr_temp_reg    <= iact_buffer_addr_reg[0];
-            
-            if (AVERAGE_POOLING == 1) begin
-
-              for (a = 0; a < 2; a = a + 1) begin
-                pooling_stage_2[a] <= pooling_stage_2[a] >>> 4;
-              end
-            end
-            for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-              iact_buffer_addr_reg[a] <= buffer_addr_temp_reg;
-            end
-            choose_iact_buffer <= choose_iact_buffer_output;
-            for (a = 0; a < 4; a = a + 1) begin
-                pooling_buffer_new[a] <= -128;
-            end
-          end else begin
-            fsm_cycle <= fsm_cycle + 1;
-            if (fsm_cycle >= 3) begin
-              pooling_buffer_enable <= 1;
-              for (a = 0; a < 2; a = a + 1) begin
-                pooling_buffer_new[a] <= -128;
-              end
-            end
-            if (fsm_cycle == 5) begin
-              fsm_cycle             <= fsm_cycle;
-              iact_converter_cycles <= iact_converter_cycles + 1;
-              if (pooling_mode == 0) begin 
-                for (a = 0; a < 2; a = a + 1) begin
-                  if (pooling_stage_2[a] > pooling_buffer_old[a]) begin
-                    pooling_buffer_new[a] <= pooling_stage_2[a];
-                  end else begin
-                    pooling_buffer_new[a] <= pooling_buffer_old[a];
-                  end
-                end
-              end
-            end
-            iact_buffer_data_pool_temp <= iact_buffer_data_pool_temp >> 4*8;
-            select_ram_counter         <= select_ram_counter - 1;
-
-
-            if (select_ram_counter == 0) begin
-              select_ram_counter         <= 2*IACT_RAM_CELLS - 1;
-              iact_buffer_data_pool_temp <= iact_buffer_data_r;
-              for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
-                iact_buffer_addr_reg[a] <= iact_buffer_addr_reg[a] + 1;
-              end
-              if (CONCANTENATE_EN == 1) begin
-                if (concat_limit != 0) begin 
-                  concat_cnt <= concat_cnt + 1;
-                  if (concat_cnt == concat_limit) begin
-                    concat_cnt         <= 0;
-                    choose_iact_buffer         <= choose_iact_buffer + 1;
-                    choose_iact_buffer_storage <= choose_iact_buffer_storage + 1;
-                    for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
-                      iact_buffer_addr_reg[a] <= 0;
-                    end
-                  end
-                end
-              end
-            end
-            for (word = 0; word < 2; word = word + 1) begin
-              for (a = 0; a < 2; a = a + 1) begin
-                pooling_stage_1[(a*2)+(word%2)+((word/2)*4)] <= iact_buffer_data_pool_temp[DATA_IACT_BITWIDTH*(a+(word*2))+:DATA_IACT_BITWIDTH];
-              end
-            end
-            if (pooling_mode == 0) begin 
-              for (a = 0; a < 2; a = a + 1) begin
-                if (pooling_stage_1[2*a] >= pooling_stage_1[2*a+1]) begin
-                  pooling_stage_2[a] <= pooling_stage_1[2*a];
-                end else begin
-                  pooling_stage_2[a] <= pooling_stage_1[2*a+1];
-                end
-              end
-            end else begin
-              if (AVERAGE_POOLING == 1) begin
-                for (a = 0; a < 2; a = a + 1) begin
-                  pooling_stage_2[a] <= pooling_stage_1[2*a] + pooling_stage_1[2*a+1] + pooling_stage_2[a];
-                end
-                for (a = 0; a < 32; a = a + 1) begin
-                  for (b = 0; b < 2; b = b + 1) begin
-                    if (a == iact_converter_cycles + b & (fsm_cycle == 5)) begin
-                      pooling_regs[a] <= pooling_regs[a] + pooling_stage_3[b];
-                    end
-                  end
-                end
-              end
-            end
-          end
-        end
-
-        // -------------------------------------------------------------------
-        // MAXPOOLING_SEND
-        // Writes the 32 max-pooled results from pooling_regs[] back into
-        // the iact buffer so subsequent layers see the pooled output.
-        //
-        // - Sets all cell addresses to finished_cycles_iact / 8 (word offset
-        //   for the current pass within the output address space).
-        // - Cycles 0-3 (fsm_cycle <= 3): for each cycle c,
-        //     enables the write for cell (c + finished_cycles_iact*4) % IACT_RAM_CELLS.
-        //   (4 cells written per pass, IACT_WORDS_IN_RAM bytes per cell.)
-        // - After all 32/IACT_WORDS_IN_RAM cycles: clears fsm_cycle,
-        //   resets all pooling_regs to -128 (minimum, ready for next pass).
-        // - If finished_cycles_iact == needed_cycles - 1 (last pass):
-        //   * Resets finished_cycles_iact.
-        //   * Clears iact_channels_counter.
-        //   * Transitions to GET_PARAMETERS.
-        // - Otherwise:
-        //   * Increments finished_cycles_iact.
-        //   * Restores iact_buffer_addr_reg from buffer_addr_temp_reg
-        //     (saved in MAXPOOLING_READ for the next 2×2 window).
-        //   * Loops back to MAXPOOLING_READ.
-        // -------------------------------------------------------------------
-        MAXPOOLING_SEND: begin
-          fsm_cycle <= fsm_cycle + 1;
-          pooling_buffer_enable   <= 1;
-          for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
-            iact_buffer_en_w[a] <= 0;
-          end
-          if (MAX_POOLING == 1) begin
-            // Only the first psum_size_x pushes of a pass are pooled pixels. The
-            // final pass keeps pushing until a whole RAM row is complete, and
-            // those pad pixels must be 0 (the layout the next layer expects),
-            // not the -128 the running-max buffer starts from.
-            for (a = 0; a < 2; a = a + 1) begin
-              iact_buffer_data_w[((IACT_RAM_CELLS-1)*IACT_WORDS_IN_RAM*DATA_IACT_BITWIDTH)+((DATA_IACT_BITWIDTH*IACT_WORDS_IN_RAM)/2)+(DATA_IACT_BITWIDTH*2)+(8*a)+:8] <=
-                  (fsm_cycle < iact_size_x) ? pooling_buffer_old_q[a] : 8'd0;
-            end
-            iact_buffer_data_w[((IACT_RAM_CELLS-1)*IACT_WORDS_IN_RAM*DATA_IACT_BITWIDTH)+(DATA_IACT_BITWIDTH*IACT_WORDS_IN_RAM/2)+(DATA_IACT_BITWIDTH*2)-1:0] <= iact_buffer_data_w >> 16;
-          end
-          if (AVERAGE_POOLING == 1) begin
-            for (a = 0; a < 2; a = a + 1) begin
-              iact_buffer_data_w[((IACT_RAM_CELLS-1)*IACT_WORDS_IN_RAM*DATA_IACT_BITWIDTH)+((DATA_IACT_BITWIDTH*IACT_WORDS_IN_RAM)/2)+(8*a)+:8] <= pooling_stage_2[a];
-            end
-            iact_buffer_data_w[((IACT_RAM_CELLS-1)*IACT_WORDS_IN_RAM*DATA_IACT_BITWIDTH)+(DATA_IACT_BITWIDTH*IACT_WORDS_IN_RAM/2)-1:0] <= iact_buffer_data_w >> 16;
-          end
-          select_ram_counter2 <= select_ram_counter2 + 1;
-          if (select_ram_counter2 == 16 - 1) begin
-            select_ram_counter2 <= 0;
-            for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
-              iact_buffer_en_w[a]     <= 1;
-              iact_buffer_addr_reg[a] <= iact_buffer_addr_reg[a] + 1;
-            end
-          end
-          if ((fsm_cycle >= psum_size_x - 1) | 
-            AVERAGE_POOLING == 1) begin
-            if (AVERAGE_POOLING == 1) begin
-              for (a = 0; a < 4; a = a + 1) begin
-                pooling_stage_2[a] <= 0;
-              end
-            end
-            if (finished_cycles_iact == needed_cycles-1) begin
-              if (select_ram_counter2 == 16 - 1) begin
-                fsm_cycle             <= 0;
-                finished_cycles_iact  <= 0;
-                fsm_last_state        <= MAXPOOLING_SEND;
-                fsm_current_state     <= GET_PARAMETERS;
-                pooling_buffer_enable <= 0;
-                set_pointer_start     <= 1;
-              end
-            end else begin
-              fsm_cycle            <= 0;
-              finished_cycles_iact <= finished_cycles_iact + 1;
-              fsm_cycle            <= 0;
-              fsm_last_state       <= MAXPOOLING_SEND;
-              fsm_current_state    <= MAXPOOLING_WAIT;
-            end
-          end
-        end
-        MAXPOOLING_WAIT: begin
-          fsm_cycle            <= fsm_cycle + 1;
-          for (a = 0; a < IACT_RAM_CELLS; a = a + 1) begin
-            iact_buffer_en_w[a] <= 0;
-          end
-          if (fsm_cycle == 0) begin
-            buffer_addr_temp_reg <= iact_buffer_addr_reg[0];
-            for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-              iact_buffer_addr_reg[a] <= buffer_addr_temp_reg;
-            end
-            choose_iact_buffer <= choose_iact_buffer_storage;
-          end
-          if (fsm_cycle == 2) begin
-            fsm_cycle         <= 5;
-            if (AVERAGE_POOLING == 1) begin
-              fsm_cycle         <= 4;
-            end
-            fsm_last_state    <= MAXPOOLING_WAIT;
-            fsm_current_state <= MAXPOOLING_READ;
-          end
-        end
         default: begin
         end
       endcase
@@ -2721,10 +2370,46 @@ end
   for (quant_flat_gen = 0; quant_flat_gen < TRANS_WORDS; quant_flat_gen=quant_flat_gen+1) begin : gen_trans_quant_wires
     assign quantized_value_reg[quant_flat_gen] = quantized_value_flat[8*quant_flat_gen+:8];
   end
-  // Groups leaving the activation packer (zeros while it is flushed), used for quantized output.
-  wire packer_flush = (fsm_psum_current_state == PSUM_IDLE) & (fsm_cycle >= 1);
-  wire packed_valid = (fsm_current_state == RECEIVE_PSUMS_TO_IACT) & ((iact_to_psum_start_shifting_q != 0) | packer_flush);
-  wire [DATA_IACT_BITWIDTH*WRITEBACK_WORDS-1:0] packed_data = packer_flush ? 0 : iact_to_psum_shift_reg_q[0+:DATA_IACT_BITWIDTH*WRITEBACK_WORDS];
+  // Groups leaving the activation packer, after pooling if this layer has one. Once the PSUM FSM
+  // is idle and the pooling unit is empty, the rest of the RAM row is flushed with zeros.
+  wire packing      = fsm_current_state == RECEIVE_PSUMS_TO_IACT;
+  wire psum_done    = (fsm_psum_current_state == PSUM_IDLE) & (fsm_cycle >= 1);
+  wire packer_valid = packing & (iact_to_psum_start_shifting_q != 0);
+  wire [DATA_IACT_BITWIDTH*WRITEBACK_WORDS-1:0] packer_data = iact_to_psum_shift_reg_q[0+:DATA_IACT_BITWIDTH*WRITEBACK_WORDS];
+  wire pool_layer   = pooling & !pooling_mode;
+  wire pool_valid, pool_busy;
+  wire [DATA_IACT_BITWIDTH*WRITEBACK_WORDS-1:0] pool_data;
+  generate
+    if (MAX_POOLING == 1) begin : gen_pooling
+      pooling_unit #(
+          .DATA_WIDTH(DATA_IACT_BITWIDTH),
+          .LINE_ADDR (POOL_LINE_ADDR)
+      ) pooling_unit_inst (
+          .clk_i   (clk_i),
+          .rst_n   (rst_n),
+          .clear_i (status_reg_enable_reg),
+          .en_i    (!quant_stall),
+          .size_x_i(psum_size_x),
+          .size_y_i(psum_size_y),
+          .valid_i (pool_layer & packer_valid & !psum_done),
+          .data_i  (packer_data),
+          .flush_i (pool_layer & psum_done),
+          .valid_o (pool_valid),
+          .data_o  (pool_data),
+          .busy_o  (pool_busy)
+      );
+    end else begin : gen_no_pooling
+      assign pool_valid = 0;
+      assign pool_data  = 0;
+      assign pool_busy  = 0;
+    end
+  endgenerate
+  assign result_valid = pool_layer ? pool_valid : packer_valid;
+  assign result_data  = pool_layer ? pool_data : packer_data;
+  assign packer_flush = psum_done & !pool_busy;
+  // The same groups for the quantized output (zeros while the packer is flushed)
+  wire packed_valid = packing & (result_valid | packer_flush);
+  wire [DATA_IACT_BITWIDTH*WRITEBACK_WORDS-1:0] packed_data = packer_flush ? 0 : result_data;
   psum_pipeline #(
       .CLUSTER_ROWS                  (CLUSTER_ROWS),
       .CLUSTER_COLUMNS               (CLUSTER_COLUMNS),
@@ -2835,29 +2520,6 @@ end
   );
 
   genvar k_gen;
-  wire [CHANNELS_PER_WORD*DATA_IACT_BITWIDTH-1:0]pooling_buffer_new_flat;
-  wire [CHANNELS_PER_WORD*DATA_IACT_BITWIDTH-1:0]pooling_buffer_old_flat;
-  wire [RING_BUF_POOL_ADDR-1:0] limit_i;
-  assign limit_i = psum_size_x-2;
-  for (k_gen = 0; k_gen < CHANNELS_PER_WORD; k_gen=k_gen+1) begin : gen_ring_buffer_wires
-    assign pooling_buffer_old[k_gen] = pooling_buffer_old_flat[(k_gen*DATA_IACT_BITWIDTH)+:DATA_IACT_BITWIDTH];
-    assign pooling_buffer_new_flat[(k_gen*DATA_IACT_BITWIDTH)+:DATA_IACT_BITWIDTH] = pooling_buffer_new[k_gen];
-  end
-  
-  ring_buffer_pipelined #(
-      .DATA_WIDTH(DATA_IACT_BITWIDTH*CHANNELS_PER_WORD),
-      .ADDR_WIDTH(RING_BUF_POOL_ADDR)
-  ) ring_buffer_pipelined_inst (
-      .clk_i(clk_i),
-      .rst_n(rst_n),
-      .set_pointer_start_i(set_pointer_start),
-      .limit_i(limit_i),
-      .ready_i(pooling_buffer_enable),
-      .data_i(pooling_buffer_new_flat),
-      .data_o(pooling_buffer_old_flat),
-      .valid_o()
-  );
-
   // -----------------------------------------------------------------------
   // Generate Block: gen_RAM_wires
   // Connects the registered per-cell control signals (buffer_*_reg arrays,
@@ -2882,27 +2544,11 @@ end
   // Icarus Verilog / GTKWave / ModelSim.
   //
   // Sub-loops created:
-  //   pooling_stage_1_traces[0..7]   - 8 wires, one per pooling_stage_1 element.
-  //   pooling_stage_2_traces[0..3]   - 4 wires for pooling_stage_2.
-  //   pooling_stage_3_traces[0..1]   - 2 wires for pooling_stage_3.
-  //   pooling_stage_traces[0..31]    - 32 wires for pooling_regs (final accumulators).
   //   quant_stage_traces[0..7]       - 8 wires for quantized_value_reg outputs.
   // -----------------------------------------------------------------------
   generate
     genvar i_trace;
     if (UNPACKED_TRACES_ENABLED) begin  : UNPACKED_TRACES
-      for (i_trace = 0; i_trace < 4; i_trace = i_trace + 1) begin : pooling_stage_1_traces
-        wire [7:0] pooling_stage_1_trace; 
-        assign pooling_stage_1_trace = pooling_stage_1[i_trace]; 
-      end
-      for (i_trace = 0; i_trace < 2; i_trace = i_trace + 1) begin : pooling_stage_2_traces
-        wire [7:0] pooling_stage_2_trace; 
-        assign pooling_stage_2_trace = pooling_stage_2[i_trace]; 
-      end
-      for (i_trace = 0; i_trace < 32; i_trace = i_trace + 1) begin : pooling_stage_traces
-        wire [7:0] pooling_stage_out_trace; 
-        assign pooling_stage_out_trace = pooling_regs[i_trace]; 
-      end
       for (i_trace = 0; i_trace < TRANS_WORDS; i_trace = i_trace + 1) begin : quant_stage_traces
         wire [7:0] quantized_out_trace; 
         assign quantized_out_trace = quantized_value_reg[i_trace]; 

@@ -514,39 +514,21 @@ Quantization and Psum→Iact Conversion
 
 This implements per-channel fixed-point linear quantization.
 
-Max-Pooling Pipeline
----------------------
+Max-Pooling (``pooling_unit``)
+------------------------------
 
-.. list-table::
-   :header-rows: 1
-   :widths: 35 15 50
+Max-pooling is an option of a convolution layer, like an activation function: the quantized
+results pass ``pooling_unit`` on their way from the packer to the iact buffer or, for quantized
+output, to the DMA. The window is fixed to 2×2 with stride 2; the last row or column of an odd
+size is dropped. Pooling behind a concatenation is done by the convolution layers of its
+branches, which gives the same values.
 
-   * - Signal
-     - Type
-     - Description
-   * - ``pooling_regs[32][7:0]``
-     - reg
-     - Accumulates running max per output pixel
-   * - ``pooling_stage_1[8][7:0]``
-     - reg
-     - Stage 1: raw 2×2 input pixels
-   * - ``pooling_stage_2[4][7:0]``
-     - reg
-     - Stage 2: max of adjacent pairs
-   * - ``pooling_stage_3[2][7:0]``
-     - reg
-     - Stage 3: max of pairs of pairs
-   * - ``pooling_stage_4[7:0]``
-     - reg
-     - Final max (currently unused in some paths)
+- Stage 1: maximum of two neighbouring pixels of a row (two filters in parallel)
+- Line buffer: these maxima of the upper row, ``2**POOL_LINE_ADDR`` entries
+- Stage 2: maximum of both rows; two results are joined to one 32-bit word
 
-**Pipeline operation:**
-
-.. code-block:: text
-
-   stage_2[a] = max(stage_1[2a], stage_1[2a+1])   // for a=0..3
-   stage_3[a] = max(stage_2[2a], stage_2[2a+1])   // for a=0..1
-   result = max(stage_3[0], stage_3[1])            // scalar max
+``MAX_POOLING=0`` leaves the unit out. ``AVERAGE_POOLING`` and the register ``pooling_mode``
+are reserved for average pooling, which is not implemented.
 
 Router Mode Registers
 ----------------------

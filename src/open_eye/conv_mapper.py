@@ -159,7 +159,7 @@ class ConvMapper(LayerMapper):
                 "padding_x": layer_params.padding_x,
                 "padding_y": layer_params.padding_y,
                 "psum_size_x": math.ceil(layer_params.iact_size_x / layer_params.strideX),
-                "psum_size_y": math.ceil(layer_params.iact_size_y / layer_params.strideY),
+                "psum_size_y": math.ceil(layer_params.psum_buffer_rows / layer_params.strideY),
                 "iact_needed_cycles": layer_params.iact_stream_cycles,
                 "kernels_per_calc": layer_params.different_kernels_per_calculation,
                 "y_lines_per_calc": layer_params.y_lines_per_calculation,

@@ -67,6 +67,17 @@ def _quantize_array(values, mult: int, shift_bits: int) -> np.ndarray:
     return np.clip(scaled, -128, 127)
 
 
+def quantize_results(calculated_results, layer_parameters):
+    """Results as the hardware passes them on: quantized and, if the layer has it, 2x2 max pooled."""
+    results = quantize_dict(calculated_results, layer_parameters)
+    if not layer_parameters.max_pooling:
+        return results
+    values = np.asarray([results[f] for f in range(len(results))])
+    size_x, size_y = (size // 2 for size in values.shape[1:])
+    windows = values[:, : 2 * size_x, : 2 * size_y].reshape(len(values), size_x, 2, size_y, 2)
+    return windows.max(axis=(2, 4)).tolist()
+
+
 def quantize_dict(calculated_results, layer_parameters):
     """Quantize per-filter feature maps using each filter's (multiplier, shift) pair.
 
