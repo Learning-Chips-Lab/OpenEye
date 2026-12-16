@@ -463,6 +463,7 @@ class LayerParameters:
         self.channels = self.input_shape[3]
         self.filters = getattr(layer, "filters", self.channels)
 
+        self.padding = getattr(layer, "padding", "same")
         if self.padding == "same":
             self.padding_x = self._padding_before(self.iact_size_x, self.kernel_size[0], layer.strides[0])
             self.padding_y = self._padding_before(self.iact_size_y, self.kernel_size[1], layer.strides[1])
@@ -478,6 +479,12 @@ class LayerParameters:
 
         self.prev_layers = self.rel_layers["Previous_Layer"][self.layer_name]
         self.next_layers = self.rel_layers["Next_Layer"][self.layer_name]
+
+        if not self.prev_layers or "input_layer" in self.prev_layers[0]:
+            # Without padding the last columns may not be covered by any kernel. The host does not send them.
+            used_x = (self.psum_size_x - 1) * self.strideX + self.kernel_size[0] - self.padding_x
+            self.iact_size_x = min(self.iact_size_x, used_x)
+            self.input_shape = (self.input_shape[0], self.iact_size_x, *self.input_shape[2:])
 
         # 1. Determine input storage slot
         if not self.prev_layers or "input_layer" in self.prev_layers[0]:
@@ -781,7 +788,7 @@ class LayerParameters:
         self.iact_read_limit_1 = math.ceil(self.diff_iact_layer) - 1
         self.iact_read_limit_2 = 0 if is_depthwise else (self.needed_wght_cycles - 1)
         self.iact_read_limit_3 = self.iact_x_line_repetitions - 1
-        self.iact_read_limit_4 = math.ceil(self.iact_size_y / self.strideY) - 1
+        self.iact_read_limit_4 = self.psum_size_y - 1
 
         self.iact_read_inc_0 = self.iact_repetitions_per_write
         self.iact_read_inc_1 = math.ceil(self.iact_buffer_words_per_write / self.diff_iact_layer)
@@ -916,8 +923,7 @@ class LayerParameters:
         psum_words_per_line = math.ceil(
             params.NUM_GLB_PSUM * (params.Clusters * params.DATA_PSUM_BITWIDTH / params.DMA_BITWIDTH)
         )
-        rows = math.ceil(self.iact_size_y / self.strideY)
-        self.trans_cycles_psum = self.filters * rows * self.iact_x_line_repetitions * psum_words_per_line
+        self.trans_cycles_psum = self.filters * self.psum_size_y * self.iact_x_line_repetitions * psum_words_per_line
 
     def _write_conv_common(self, layer_parameters, layer, params, is_depthwise):
         """Shared parameter computation pipeline for Conv2D and Depthwise Conv2D layers."""
@@ -925,7 +931,7 @@ class LayerParameters:
         self.read_data_from_layer(layer)
         self.choose_iact_location()
         self._check_pooling(params)
-        self.psum_buffer_rows = self.iact_size_y
+        self.psum_buffer_rows = self.psum_size_y  # output rows in the psum buffer: all rows, also for a tile
         if self.tile is not None:
             self._set_tile_shape()
 
@@ -968,12 +974,19 @@ class LayerParameters:
         # The converter runs over all columns and rows that the kernel touches.
         x_size = self.iact_x_add_up - self.strideX + self.kernel_size[0]
         if self.tile is None:
-            y_size = (self.psum_size_y - 1) * self.strideY + self.kernel_size[1]
+            # It also has to read rows behind the last kernel, or they end up in the next channel group.
+            y_size = max((self.psum_size_y - 1) * self.strideY + self.kernel_size[1], self.iact_size_y + self.padding_y)
         else:
             y_size = self.iact_size_y + 2 * self.padding_y
         self.psum_x_add_up = self._read_clusters(params) * params.PEs_X * self.iact_x_line_repetitions
         self.iact_last_x = x_size - self.padding_x - 1
         self.iact_last_y = y_size - self.padding_y - 1
+        if self.iact_last_x < self.iact_size_x - 1:
+            raise ValueError(
+                f"Layer '{self.layer_name}': the last columns of the {self.iact_size_x} input columns are not used by any "
+                f"kernel ({self.kernel_size[0]}x{self.kernel_size[1]}, stride {self.strideX}). This is only supported "
+                "for the first layer."
+            )
         self.iact_glb_writing_cycles = self.diff_iact_layer * y_size * x_size * self.channel_div_trans + 1
         if not is_depthwise and self.prev_layers and "concat" in self.prev_layers[0]:
             # The converter changes to the second branch after a full RAM word.
@@ -1019,7 +1032,7 @@ class LayerParameters:
 
         psum_cycles = 2 if (params.Clusters_X * params.NUM_GLB_PSUM) == 4 else 1
         if next_layers:
-            self.fsm_psum_limit = math.ceil(self.iact_x_add_up * self.filters * self.iact_size_y / 4) + 11
+            self.fsm_psum_limit = math.ceil(self.filters / 2) * self.psum_x_add_up * self.psum_size_y // 2 + 11
         else:
             self.fsm_psum_limit = (
                 (
@@ -1100,10 +1113,12 @@ class LayerParameters:
         return self.tiles[layer_repetition] if self.tiles else self
 
     def tile_fmap(self, fmap):
-        """Cut the input rows of this tile out of a [channel][x][y] feature map, zero padded."""
+        """Cut the input rows of this tile and the used columns out of a [channel][x][y] feature map, zero padded."""
+        fmap = np.asarray(fmap)
+        if not self.fully_connected and fmap.ndim == 3:
+            fmap = fmap[:, : self.iact_size_x]
         if self.tile is None:
             return fmap
-        fmap = np.asarray(fmap)
         first, rows = self.tile_first_iact_row, self.iact_size_y
         start, stop = max(first, 0), min(first + rows, fmap.shape[2])
         return np.pad(fmap[:, :, start:stop], ((0, 0), (0, 0), (start - first, first + rows - stop)))
@@ -1117,11 +1132,12 @@ class LayerParameters:
         """
         first_row, rows = self.tile
         padding = self.padding_y
+        overlap = self.kernel_size[1] - 1
         if first_row == 0:
-            self.iact_size_y = min(self.iact_size_y, rows + padding)
+            self.iact_size_y = min(self.iact_size_y, rows + overlap - padding)
         else:
             self.tile_first_iact_row = first_row - padding
-            self.iact_size_y = rows + 2 * padding
+            self.iact_size_y = rows + overlap
             self.padding_y = 0
         self.psum_size_y = rows
         self.input_shape = (*self.input_shape[:2], self.iact_size_y, self.input_shape[3])
@@ -1159,8 +1175,9 @@ class LayerParameters:
             return None
         if self.strideY != 1 or self.kernel_size[1] % 2 == 0:
             raise ValueError(f"{needs}; tiling supports only stride 1 and odd kernels.")
-        overlap = 2 * self.padding_y
-        if first_capacity <= self.padding_y or capacity <= overlap:
+        overlap = self.kernel_size[1] - 1  # input rows a tile shares with the next one
+        first_overlap = overlap - self.padding_y
+        if first_capacity <= first_overlap or capacity <= overlap:
             raise ValueError(f"{needs}; a tile needs at least {overlap + 1} rows. Increase BUFFER_WIDTH_IACT.")
 
         shapes = []
@@ -1168,7 +1185,7 @@ class LayerParameters:
         step = 2 if to_host and self.max_pooling else 1
         total_rows = self.psum_size_y // step * step
         while row < total_rows:
-            rows = min(capacity - overlap if row else first_capacity - self.padding_y, total_rows - row)
+            rows = min(capacity - overlap if row else first_capacity - first_overlap, total_rows - row)
             rows = min(rows, max_rows or rows) // step * step
             if rows == 0:
                 raise ValueError(f"{needs}; with pooling a tile needs at least two output rows.")

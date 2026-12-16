@@ -68,7 +68,8 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
     model = tf.keras.models.Sequential()
     match layer_mode:
         case "Convolution_Single":
-            model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(inputsize_x, inputsize_y, channels), strides=strides))
+            padding = os.environ.get("PADDING", "same")
+            model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding=padding, input_shape=(inputsize_x, inputsize_y, channels), strides=strides))
         case "Convolution":
             #model.add(tf.keras.layers.Conv2D(filters, (kernelsize_x, kernelsize_y), padding="same", input_shape=(inputsize_x, inputsize_y, channels), strides = strides))
             #model.add(tf.keras.layers.Conv2D(filters, (3, 3), padding="same", input_shape=(inputsize_x, inputsize_y, filters), strides = 1))

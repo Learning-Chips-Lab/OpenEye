@@ -109,8 +109,10 @@ class PsumStreamMapper(object):
             block_length = (
                 (int(self.params.NUM_GLB_PSUM) // words_per_transmission) * int(self.params.Clusters)
             ) // int(self.layer_params.different_kernels_per_calculation)
-            rows = int(getattr(self.layer_params, "psum_buffer_rows", 0) or self.layer_params.iact_size_y)
-            rows = math.ceil(rows / int(self.layer_params.strideY))
+            rows = int(
+                getattr(self.layer_params, "psum_buffer_rows", 0)
+                or math.ceil(self.layer_params.iact_size_y / int(self.layer_params.strideY))
+            )
             total_repetitions = int(self.layer_params.iact_x_line_repetitions) * rows
             filters = int(self.layer_params.filters)
 

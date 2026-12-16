@@ -145,9 +145,9 @@ async def _compare_stream_spatial(
     else:
         words = oep.DMA_BITWIDTH // 32
         dut._log.info("Output Stream started")
-        # Sizes of the result: with a stride they are smaller than the sizes of the input.
-        rows = math.ceil(layer_parameters.iact_size_y / layer_parameters.strideY)
-        used_clusters_per_calc = math.ceil(layer_parameters.iact_size_x / layer_parameters.strideX / 4) * 4
+        # Sizes of the result: with a stride or without padding they are smaller than the input.
+        rows = layer_parameters.psum_size_y
+        used_clusters_per_calc = math.ceil(layer_parameters.psum_size_x / 4) * 4
         values_per_transmission = math.ceil(
             layer_parameters.different_kernels_per_calculation * used_clusters_per_calc / words
         )
@@ -305,7 +305,7 @@ async def compare_stream_Dw(
         login_level,
         output_order,
         rel_layers,
-        x_wrap_limit=math.ceil(layer_parameters.iact_size_x / layer_parameters.strideX),
+        x_wrap_limit=layer_parameters.psum_size_x,
     )
 
 

@@ -478,7 +478,7 @@ reg [1023:0] fst_path;
   wire unsigned [ 3:0] iact_channels_per_pe;             // Channels assigned to one PE (from dma_storage).
   reg  unsigned [CHANNEL_CYCLE_WIDTH-1:0] iact_channels_counter;             // Counts which channel batch [0..iact_channel_max_cycles-1] is currently being processed.
   wire unsigned [CHANNEL_CYCLE_WIDTH-1:0] iact_channel_max_cycles;          // Total number of channel batches per layer pass (from dma_storage).
-  wire unsigned [ 3:0] iact_x_per_cluster;
+  wire unsigned [ 4:0] iact_x_per_cluster;  // Input columns between two cluster columns (PEs_X * stride, e.g. 16 with stride 4).
   wire unsigned [11:0] iact_x_add_up;
 
   // -----------------------------------------------------------------------
