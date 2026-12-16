@@ -83,7 +83,7 @@ module iact_stream_constructor #(
     output reg [                       NUM_GLB_IACT-1:0] iact_enable_o,
     output reg [       (PES*$clog2(NUM_GLB_IACT+1))-1:0] iact_choose_o,
     input signed [                               12-1:0] iact_x_add_up,
-    input unsigned [                              4-1:0] iact_channels_per_pe_i,
+    input      [                                  4-1:0] iact_channels_per_pe_i,
     input      [                                  6-1:0] needed_iact_router_cycles_i,
     input      [                                  6-1:0] wght_size_x_i,
     input      [                                  3-1:0] stride_x_i,

@@ -469,17 +469,17 @@ reg [1023:0] fst_path;
   // parameter set where either modulus exceeds 16.
   localparam MAX_ONE_WORD_ALL_RAM = IACT_ONE_WORD_ALL_RAM > WGHT_ONE_WORD_ALL_RAM ? IACT_ONE_WORD_ALL_RAM : WGHT_ONE_WORD_ALL_RAM;
   localparam CURRENT_BUFFER_WIDTH = MAX_ONE_WORD_ALL_RAM <= 2 ? 1 : $clog2(MAX_ONE_WORD_ALL_RAM);
-  reg  unsigned [CURRENT_BUFFER_WIDTH-1:0] current_buffer;   // Index of the cell currently being written; increments each DMA word.
-  wire unsigned [11:0] iact_size_x;       // Feature map width in pixels (from dma_storage).
-  wire unsigned [ 7:0] iact_size_y;       // Feature map height in pixels (from dma_storage).
-  wire unsigned [11:0] psum_size_x;       // Output map width in pixels (from dma_storage).
-  wire unsigned [11:0] psum_x_add_up;     // Columns read from the psum buffer per output row: whole cluster packages, the packer drops those beyond psum_size_x.
-  wire unsigned [ 7:0] psum_size_y;       // Output map height in pixels (from dma_storage).
-  wire unsigned [ 3:0] iact_channels_per_pe;             // Channels assigned to one PE (from dma_storage).
-  reg  unsigned [CHANNEL_CYCLE_WIDTH-1:0] iact_channels_counter;             // Counts which channel batch [0..iact_channel_max_cycles-1] is currently being processed.
-  wire unsigned [CHANNEL_CYCLE_WIDTH-1:0] iact_channel_max_cycles;          // Total number of channel batches per layer pass (from dma_storage).
-  wire unsigned [ 4:0] iact_x_per_cluster;  // Input columns between two cluster columns (PEs_X * stride, e.g. 16 with stride 4).
-  wire unsigned [11:0] iact_x_add_up;
+  reg  [CURRENT_BUFFER_WIDTH-1:0] current_buffer;   // Index of the cell currently being written; increments each DMA word.
+  wire [11:0] iact_size_x;       // Feature map width in pixels (from dma_storage).
+  wire [ 7:0] iact_size_y;       // Feature map height in pixels (from dma_storage).
+  wire [11:0] psum_size_x;       // Output map width in pixels (from dma_storage).
+  wire [11:0] psum_x_add_up;     // Columns read from the psum buffer per output row: whole cluster packages, the packer drops those beyond psum_size_x.
+  wire [ 7:0] psum_size_y;       // Output map height in pixels (from dma_storage).
+  wire [ 3:0] iact_channels_per_pe;             // Channels assigned to one PE (from dma_storage).
+  reg  [CHANNEL_CYCLE_WIDTH-1:0] iact_channels_counter;             // Counts which channel batch [0..iact_channel_max_cycles-1] is currently being processed.
+  wire [CHANNEL_CYCLE_WIDTH-1:0] iact_channel_max_cycles;          // Total number of channel batches per layer pass (from dma_storage).
+  wire [ 4:0] iact_x_per_cluster;  // Input columns between two cluster columns (PEs_X * stride, e.g. 16 with stride 4).
+  wire [11:0] iact_x_add_up;
 
   // -----------------------------------------------------------------------
   // Iact Double-Buffer Cell Arrays
@@ -743,7 +743,7 @@ reg [1023:0] fst_path;
   reg [7:0] fsm_iact_params;       // Countdown: param writes remaining this push.
   reg [7:0] fsm_iact_params_y_line;// Y-line index within current kernel/y-line batch.
   reg [7:0] fsm_iact_params_kernel;// Kernel index within current y-line.
-  reg unsigned [7:0] iact_converter_x;      // X-pixel origin for column 0; col k gets +k*NUM_GLB_PSUM.
+  reg [7:0] iact_converter_x;      // X-pixel origin for column 0; col k gets +k*NUM_GLB_PSUM.
   // additional register for fsm
   reg [$clog2(CLUSTER_ROWS+1)-1:0] fsm_row;        // Current CLUSTER_ROW target; steps by needed_y_cls_reg.
   reg [$clog2(CLUSTER_ROWS+1)-1:0] fsm_row_temp;   // Temporary next CLUSTER_ROW target.

@@ -565,7 +565,7 @@ module OpenEye_Cluster #(
 
       for (j = 0; j < NUM_GLB_PSUM; j = j + 1) begin : zero_gen
         assign ready_src_top_psum[j] = 0;
-        assign data_dst_bottom_psum[j]    = 0;
+        assign data_dst_bottom_psum[TRANS_BITWIDTH_PSUM*j+:TRANS_BITWIDTH_PSUM] = 0;
         assign enable_dst_bottom_psum[j]  = 0;
       end
 
@@ -620,7 +620,7 @@ module OpenEye_Cluster #(
 
     for (k = 0; k < NUM_GLB_WGHT; k = k + 1) begin : zero_gen
       assign ready_src_side_wght[k]  = 0;
-      assign data_dst_side_wght[k]   = 0;
+      assign data_dst_side_wght[TRANS_BITWIDTH_WGHT*k+:TRANS_BITWIDTH_WGHT] = 0;
       assign enable_dst_side_wght[k] = 0;
     end
 

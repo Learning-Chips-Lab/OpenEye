@@ -429,6 +429,7 @@ module data_pipeline_wght #(
       assign overhead_temp[w_gen] = 0;
     end
     assign overhead_w = 0;
+    assign overhead_next_word = 4'b0;
   end
 
 

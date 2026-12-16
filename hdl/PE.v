@@ -824,23 +824,6 @@ module PE #(
   assign psum_data_o = {{(TRANS_BITWIDTH_PSUM-DATA_PSUM_BITWIDTH){1'd0}}, SERIAL == 1 ? adder_tree_o : output_adder};
   assign output_adder = adder_o_w[0];
 
-  // Weight address generation:
-  // SPARSITY_EN=1: use vector or compute from iact overhead (for zero-skipping)
-  // SPARSITY_EN=0: weight addr SPad unused; wght_data_SPad_addr driven by dense FSM
-  
-  generate
-    if (SPARSITY_EN == 1) begin : gen_sparse_wght_addr
-      wire [WGHT_ADDR_ADDR_BITWIDTH-1:0] overhead_addr =
-          {{(WGHT_ADDR_ADDR_BITWIDTH-DATA_IACT_OVERHEAD){1'b0}}, iact_data_spad_oh};
-      assign wght_addr_SPad_addr = gen_sparse_fsm.wght_addr_use_vec ? gen_sparse_fsm.wght_addr_vec
-                                 : (iact_data_spad_oh == 0 ? 0 : (overhead_addr - 1));
-      assign wght_data_SPad_addr = gen_sparse_fsm.wght_data_use_vec ? wght_data_vec : wght_addr_SPad_data_r;
-    end else begin : gen_dense_wght_addr
-      assign wght_addr_SPad_addr = {WGHT_ADDR_ADDR_BITWIDTH{1'b0}}; // Unused in dense mode
-      assign wght_data_SPad_addr = wght_data_vec;                    // Directly driven by dense FSM
-    end
-  endgenerate
-
 
   // Data forwarding/bypass detection logic (detects read-after-write hazards)
   // These signals indicate when the data being read is the same location just written
@@ -1005,6 +988,12 @@ module PE #(
     reg  [   WGHT_DATA_ADDR_BITWIDTH-1:0] wght_data_start_pre;   // Pre-computed start for next range
     reg                                   wght_start_set;        // Flag: start address has been set
     reg                                   wght_end_set;          // Flag: end address has been set
+
+    // Weight address: from the vector or computed from the iact overhead (for zero-skipping).
+    // Placed here because Yosys does not find registers of a generate block declared further down.
+    assign wght_addr_SPad_addr = wght_addr_use_vec ? wght_addr_vec
+                               : (iact_data_spad_oh == 0 ? 0 : (iact_data_spad_oh_ext - 1));
+    assign wght_data_SPad_addr = wght_data_use_vec ? wght_data_vec : wght_addr_SPad_data_r;
 
     // ============================================================================
     // SPARSE FSM (SPARSITY_EN=1)
@@ -1707,6 +1696,10 @@ module PE #(
     wire [                          31:0] filters_ext     = {26'b0, stream_data[5:0]};
     reg                                   computing_1;              // Flag indicating active computation
     reg                                   computing_2;              // Flag indicating active computation
+
+    assign wght_addr_SPad_addr = {WGHT_ADDR_ADDR_BITWIDTH{1'b0}}; // Unused in dense mode
+    assign wght_data_SPad_addr = wght_data_vec;
+
     always @(posedge clk_i, negedge rst_ni) begin
       if (!rst_ni) begin
         current_state_computing <= IDLE;
