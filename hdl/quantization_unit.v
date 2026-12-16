@@ -53,6 +53,11 @@ module quantization_unit #(
     // ---------------------------------------------------------------
     // Stage 1: sum = psum_data + quant_offset
     // ---------------------------------------------------------------
+    // Both operands sign-extended to the width of the sum.
+    wire signed [SUM_WIDTH-1:0]  psum_data_ext =
+        $signed({{(SUM_WIDTH-PSUM_WIDTH){psum_data[PSUM_WIDTH-1]}}, psum_data});
+    wire signed [SUM_WIDTH-1:0]  quant_offset_ext =
+        $signed({{(SUM_WIDTH-OFFSET_WIDTH){quant_offset[OFFSET_WIDTH-1]}}, quant_offset});
     reg signed [SUM_WIDTH-1:0]   sum_s1;
     reg signed [MANT_WIDTH-1:0]  mant_s1;
     reg        [SHIFT_WIDTH-1:0] shift_s1;
@@ -64,7 +69,7 @@ module quantization_unit #(
             mant_s1  <= {MANT_WIDTH{1'b0}};
             shift_s1 <= {SHIFT_WIDTH{1'b0}};
         end else if (en_i) begin
-            sum_s1   <= psum_data + quant_offset;
+            sum_s1   <= psum_data_ext + quant_offset_ext;
             mant_s1  <= quant_mant;
             shift_s1 <= current_shift;
         end

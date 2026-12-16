@@ -672,7 +672,6 @@ module PE #(
   wire [                         3 : 0] channel_reg_C0;            // Number of channels configured, in Eyeriss-Paper referenced as C0
   wire                                  psum_data_SPad_en_w_i [PARALLEL_MACS-1: 0];// Internal write enable
   wire                                  raw_wght_w;           // 1 = raw (uncompressed) weight stream: keep all-zero weight words
-  wire  [                           3:0] iact_x_line_repetitions;
 
   // Configuration streaming FSM
   // Approach 3: systolic pass-through (reg when SYSTOLIC_GEMM_EN=1, wire otherwise)
@@ -821,7 +820,8 @@ module PE #(
   end
 
   // Output mux: SERIAL mode outputs single psum, parallel mode outputs combined
-  assign psum_data_o = SERIAL == 1 ? {{(TRANS_BITWIDTH_PSUM-DATA_PSUM_BITWIDTH){1'd0}}, adder_tree_o} : output_adder[TRANS_BITWIDTH_PSUM-1:0];
+  // With SERIAL=0 and several MACs only lane 0 is driven, the other lanes are 0.
+  assign psum_data_o = {{(TRANS_BITWIDTH_PSUM-DATA_PSUM_BITWIDTH){1'd0}}, SERIAL == 1 ? adder_tree_o : output_adder};
   assign output_adder = adder_o_w[0];
 
   // Weight address generation:
@@ -830,7 +830,10 @@ module PE #(
   
   generate
     if (SPARSITY_EN == 1) begin : gen_sparse_wght_addr
-      assign wght_addr_SPad_addr = gen_sparse_fsm.wght_addr_use_vec ? gen_sparse_fsm.wght_addr_vec : (iact_data_spad_oh == 0 ? 0 : (iact_data_spad_oh - 1));
+      wire [WGHT_ADDR_ADDR_BITWIDTH-1:0] overhead_addr =
+          {{(WGHT_ADDR_ADDR_BITWIDTH-DATA_IACT_OVERHEAD){1'b0}}, iact_data_spad_oh};
+      assign wght_addr_SPad_addr = gen_sparse_fsm.wght_addr_use_vec ? gen_sparse_fsm.wght_addr_vec
+                                 : (iact_data_spad_oh == 0 ? 0 : (overhead_addr - 1));
       assign wght_data_SPad_addr = gen_sparse_fsm.wght_data_use_vec ? wght_data_vec : wght_addr_SPad_data_r;
     end else begin : gen_dense_wght_addr
       assign wght_addr_SPad_addr = {WGHT_ADDR_ADDR_BITWIDTH{1'b0}}; // Unused in dense mode
@@ -915,9 +918,15 @@ module PE #(
   // the config stream sent two cycles later, making raw_wght_w effectively
   // always 0 for any config where cycle 3 doesn't happen to set bit 8.
   assign channel_reg_C0          = stream_data[12:9];
-  assign filters_reg_M0          = stream_data[5:0];
+  localparam FILTERS_REG_WIDTH   = $clog2(WGHT_ADDR_ADDR+1) + 1;
+  generate
+    if (FILTERS_REG_WIDTH > 6) begin : gen_filters_reg_wide
+      assign filters_reg_M0      = {{(FILTERS_REG_WIDTH-6){1'b0}}, stream_data[5:0]};
+    end else begin : gen_filters_reg_narrow
+      assign filters_reg_M0      = stream_data[FILTERS_REG_WIDTH-1:0];
+    end
+  endgenerate
   assign iact_addr_max_reg       = stream_data[21:18];
-  assign iact_x_line_repetitions = stream_data[25:22];
   assign raw_wght_w              = stream_data[26];
   // ============================================================================
   // Configuration Parameter Streaming
@@ -984,6 +993,11 @@ module PE #(
     reg  [          IACT_ADDR_DATA-1 : 0] iact_addr_count;       // Counter for iact addresses processed
     reg                                   wght_addr_use_vec;     // Mux select: use vector addr or computed
     reg  [   WGHT_ADDR_ADDR_BITWIDTH-1:0] wght_addr_vec;         // Vector-based weight address
+    // Overhead counts as weight address
+    wire [   WGHT_ADDR_ADDR_BITWIDTH-1:0] iact_data_spad_oh_ext =
+        {{(WGHT_ADDR_ADDR_BITWIDTH-DATA_IACT_OVERHEAD){1'b0}}, iact_data_spad_oh};
+    wire [   WGHT_ADDR_ADDR_BITWIDTH-1:0] iact_oh_delay_1_ext =
+        {{(WGHT_ADDR_ADDR_BITWIDTH-DATA_IACT_OVERHEAD){1'b0}}, iact_oh_delay_1};
     reg                                   wght_data_use_vec;     // Mux select: use vector data or computed
     reg  [   WGHT_DATA_ADDR_BITWIDTH-1:0] wght_data_start;       // Start address for weight data range
     reg  [   WGHT_DATA_ADDR_BITWIDTH-1:0] wght_data_end;         // End address for weight data range
@@ -1290,7 +1304,7 @@ module PE #(
             if ((iact_addr_SPad_data_r == 0) & (iact_addr_current == 0)) begin
               iact_addr_SPad_en_r <= 1;
             end
-            wght_addr_vec       <= iact_data_spad_oh - 1;
+            wght_addr_vec       <= iact_data_spad_oh_ext - 1;
             iact_data_current_1 <= iact_data_spad_pay;
             iact_data_current_2 <= iact_data_current_1;
             iact_data_current_3 <= iact_data_current_2;
@@ -1323,7 +1337,7 @@ module PE #(
             // Rationale: Set defaults for all SPad enables and control flags
             iact_addr_SPad_en_r   <= 0;            // Disable iact address reads
             iact_data_SPad_en_r   <= !mux_iact_ready; // Enable iact data when ready
-            wght_addr_SPad_en_r   <= SPARSITY_EN;  // Enable weight address reads only in sparse mode
+            wght_addr_SPad_en_r   <= SPARSITY_EN != 0;  // Enable weight address reads only in sparse mode
             for (mac_i = 0; mac_i < PARALLEL_MACS; mac_i=mac_i+1) begin
               psum_data_SPad_en_r[mac_i] <= computing;    // Read psum when computing
               psum_data_SPad_en_w[mac_i] <= 0;            // Disable psum writes (default)
@@ -1369,7 +1383,7 @@ module PE #(
                 wght_start_set <= 1;                           // Mark start as valid
                 // Adjust weight address vector based on overhead bits
                 if ((first_spad_words_wght - 1) > wght_addr_vec) begin
-                  wght_addr_vec <= iact_oh_delay_1; // Use overhead to index weights
+                  wght_addr_vec <= iact_oh_delay_1_ext; // Use overhead to index weights
                 end
               end
             end
@@ -1411,7 +1425,7 @@ module PE #(
               end else begin
                 // Sparse weight addressing (skip based on overhead bits)
                 if ((first_spad_words_wght - 1) > wght_addr_vec) begin
-                  wght_addr_vec <= iact_oh_delay_1 + 1;
+                  wght_addr_vec <= iact_oh_delay_1_ext + 1;
                 end
                 wght_start_set <= 0;
               end
@@ -1689,6 +1703,8 @@ module PE #(
 
     reg  [          IACT_ADDR_DATA   : 0] iact_channel;     // Current iact address being processed
     reg  [          IACT_ADDR_DATA   : 0] wght_filter;     // Current iact address being processed
+    wire [                          31:0] wght_filter_ext = {{(31-IACT_ADDR_DATA){1'b0}}, wght_filter};
+    wire [                          31:0] filters_ext     = {26'b0, stream_data[5:0]};
     reg                                   computing_1;              // Flag indicating active computation
     reg                                   computing_2;              // Flag indicating active computation
     always @(posedge clk_i, negedge rst_ni) begin
@@ -1895,11 +1911,11 @@ module PE #(
             // ---------------------------------------------------------------
 
             wght_filter <= wght_filter + PARALLEL_MACS;
-            if (wght_filter >= filters_reg_M0 - PARALLEL_MACS | dw_mode_w) begin
+            if ((wght_filter_ext >= filters_ext - PARALLEL_MACS) | dw_mode_w) begin
               if (!dw_mode_w) begin
                 wght_filter <= 0;
               end else begin
-                if (wght_filter == filters_reg_M0 - 1) begin
+                if (wght_filter_ext == filters_ext - 1) begin
                   wght_filter <= 0;
                 end
               end
@@ -1917,7 +1933,7 @@ module PE #(
             end
             if (computing) begin
               for (mac_i = 0; mac_i < PARALLEL_MACS; mac_i=mac_i+1) begin
-                psum_spad_addr_mem[mac_i]  <= psum_spad_addr_mem[PARALLEL_MACS-1] + 1 + mac_i;
+                psum_spad_addr_mem[mac_i]  <= psum_spad_addr_mem[PARALLEL_MACS-1] + 1'b1 + mac_i[PSUM_ADDR_BITWIDTH-1:0];
               end
             end
             if (wght_filter == PARALLEL_MACS) begin
@@ -1957,7 +1973,7 @@ module PE #(
               computing_1  <= 0;
             end
             computing_2           <= computing_1;
-            iact_addr_SPad_addr   <= computing;
+            iact_addr_SPad_addr   <= {{(IACT_ADDR_ADDR_BITWIDTH-1){1'b0}}, computing};
             iact_addr_SPad_en_r   <= 0;
             iact_data_SPad_addr   <= 0;
             iact_data_SPad_en_r   <= 0;
@@ -2266,7 +2282,6 @@ module PE #(
 
       .data_i                    (mux_iact_a_o_w),
       .enable_i                  (mux_iact_b_o_w),
-      .iact_x_line_repetitions_i (iact_x_line_repetitions),
 
       .first_spad_words_o        (first_spad_words_iact_S),
       .first_spad_max_i          (channel_reg_C0),

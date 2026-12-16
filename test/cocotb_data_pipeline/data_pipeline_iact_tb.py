@@ -47,7 +47,6 @@ async def test_iact_positions(dut):
     dut.compute_i.value = 0
     dut.enable_i.value = 0
     dut.data_i.value = 0
-    dut.iact_x_line_repetitions_i.value = 1
     dut.first_spad_max_i.value = per_channel
     dut.rst_ni.value = 0
     for _ in range(3):

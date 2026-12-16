@@ -84,12 +84,11 @@ module delay_cluster #(
   // Delay registers for data, enable, and ready signals
   reg [NUM_STAGES*DATA_BITWIDTH-1:0] data_regs;
   reg [NUM_STAGES-1:0]               enable_regs;
-  reg [NUM_STAGES-1:0]               ready_regs;
+  reg                                ready_reg;  // only the first stage is used
 
   // Register for the current stage (updated on each clock cycle)
   wire [NUM_STAGES*DATA_BITWIDTH-1:0] data_stage;
   wire [NUM_STAGES-1:0]               enable_stage;
-  wire [NUM_STAGES-1:0]               ready_stage;
 
   // Generate shift register update logic
   generate
@@ -113,26 +112,16 @@ module delay_cluster #(
     end
   endgenerate
 
-  generate
-    for (i = 0; i < NUM_STAGES; i = i + 1) begin : gen_ready_shift
-      if (i == 0) begin : gen_first
-        assign ready_stage[i] = ready_i;
-      end else begin : gen_next
-        assign ready_stage[i] = ready_regs[i-1];
-      end
-    end
-  endgenerate
-
   // Update registers on clock edge
   always @(posedge clk_i, negedge rst_ni) begin
     if (!rst_ni) begin
-      data_regs   <= '0;
-      enable_regs <= '0;
-      ready_regs  <= '0;
+      data_regs   <= 0;
+      enable_regs <= 0;
+      ready_reg   <= 0;
     end else begin
       data_regs   <= data_stage;
       enable_regs <= enable_stage;
-      ready_regs  <= ready_stage;
+      ready_reg   <= ready_i;
     end
   end
 
@@ -154,15 +143,16 @@ module delay_cluster #(
       ready_o   = ready_regs[idx];
     end else begin
       // Invalid delay: output zeros (protection)
-      data_o    = '0;
+      data_o    = 0;
       enable_o  = 1'b0;
       ready_o   = 1'b0;
     end
+    The ready delay needs a chain like enable_regs for this.
     */
     idx       = 21;
     data_o    = data_regs[idx*DATA_BITWIDTH +: DATA_BITWIDTH];
     enable_o  = enable_regs[idx];
-    ready_o   = ready_regs[0];
+    ready_o   = ready_reg;
   end
 
 endmodule

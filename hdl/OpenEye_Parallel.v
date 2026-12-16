@@ -415,7 +415,7 @@ module OpenEye_Parallel #(
       data_mode_i_reg             <= data_mode_i;
       gemm_mode_i_reg             <= gemm_mode_i;
       raw_wght_i_reg              <= raw_wght_i;
-      needed_cycles_i_reg         <= {2'b00, needed_cycles_i};
+      needed_cycles_i_reg         <= needed_cycles_i;
       needed_y_cls_i_reg          <= needed_y_cls_i;
       filters_reg                 <= filters_i;
       iact_channels_per_pe_i_reg  <= iact_channels_per_pe_i;
@@ -818,12 +818,12 @@ module OpenEye_Parallel #(
                               cr_gen * NUM_GLB_IACT * ROUTER_MODES_IACT +
                               g_gen * ROUTER_MODES_IACT +: ROUTER_MODES_IACT];
           end
-          if (CLUSTER_COLUMNS == 2) begin
+          if (CLUSTER_COLUMNS == 2) begin : gen_side_connect
             assign gen_x[cc_gen].gen_y[cr_gen].enable_src_side_iact_cluster_w[g_gen] = gen_x[(cc_gen + 1) % CLUSTER_COLUMNS].gen_y[cr_gen].enable_dst_side_iact_cluster_w[g_gen];
             assign gen_x[cc_gen].gen_y[cr_gen].ready_dst_side_iact_cluster_w[g_gen]  = gen_x[(cc_gen + 1) % CLUSTER_COLUMNS].gen_y[cr_gen].ready_src_side_iact_cluster_w[g_gen];
             assign gen_x[cc_gen].gen_y[cr_gen].data_src_side_iact_cluster_w[g_gen*TRANS_BITWIDTH_IACT+: TRANS_BITWIDTH_IACT]
             = gen_x[(cc_gen + 1) % CLUSTER_COLUMNS].gen_y[cr_gen].data_dst_side_iact_cluster_w[g_gen * TRANS_BITWIDTH_IACT +: TRANS_BITWIDTH_IACT];
-          end else begin
+          end else begin : gen_side_open
             assign gen_x[cc_gen].gen_y[cr_gen].enable_src_side_iact_cluster_w[g_gen] = 0;
             assign gen_x[cc_gen].gen_y[cr_gen].ready_dst_side_iact_cluster_w[g_gen]  = 0;
             assign gen_x[cc_gen].gen_y[cr_gen].data_src_side_iact_cluster_w[g_gen*TRANS_BITWIDTH_IACT+: TRANS_BITWIDTH_IACT] = 0;

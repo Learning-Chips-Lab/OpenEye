@@ -190,7 +190,8 @@ module GLB_cluster #(
           .wr_en_i(iact_glb_we_in_w & data_write_enable_iact_i),
           .addr_i (iact_glb_addr_in_w),
           .data_i (iact_glb_data_in_w),
-          .data_o (iact_glb_data_out_w)
+          .data_o (iact_glb_data_out_w),
+          .wr_mask_i(1'b0)  // unused: the whole word is written
       );
     end
     ///PSUM GLB Storages
@@ -216,7 +217,8 @@ module GLB_cluster #(
           .wr_en_i(psum_glb_we_in_w),
           .addr_i (psum_glb_addr_in_w),
           .data_i (psum_glb_data_in_w),
-          .data_o (psum_glb_data_out_w)
+          .data_o (psum_glb_data_out_w),
+          .wr_mask_i(1'b0)  // unused: the whole word is written
       );
     end
   endgenerate

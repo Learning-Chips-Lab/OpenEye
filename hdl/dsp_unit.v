@@ -21,6 +21,9 @@ module dsp_unit #(
 );
     reg signed [DATA_WIDTH_PROD-1:0] m_reg;
     reg signed [DATA_WIDTH_ADDI-1:0] p_reg;
+    // Product sign-extended to the adder width
+    wire signed [DATA_WIDTH_ADDI-1:0] m_ext =
+        $signed({{(DATA_WIDTH_ADDI-DATA_WIDTH_PROD){m_reg[DATA_WIDTH_PROD-1]}}, m_reg});
 
     always @(posedge clk_i) begin
         if (!rst_ni) begin
@@ -33,7 +36,7 @@ module dsp_unit #(
                 m_reg <= 0;
             end
             if (adder_en_i) begin
-                p_reg <= (!adder_sel_i) ? (c_in + m_reg) : (c_in + d_in);
+                p_reg <= (!adder_sel_i) ? (c_in + m_ext) : (c_in + d_in);
             end else begin
                 p_reg <= 0;
             end

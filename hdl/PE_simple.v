@@ -169,10 +169,11 @@ module PE_simple #(
   wire [TRANS_BITWIDTH_IACT-1:0] sel_iact_data;
   wire                            sel_iact_enable;
 
+  wire [31:0] iact_select_index = {{(32-$clog2(NUM_GLB_IACT+1)){1'b0}}, iact_select_i} - 1;
   assign sel_iact_data   = (iact_select_i == 0) ? {TRANS_BITWIDTH_IACT{1'b0}}
-                         : iact_data_i[(iact_select_i-1)*TRANS_BITWIDTH_IACT +: TRANS_BITWIDTH_IACT];
+                         : iact_data_i[iact_select_index*TRANS_BITWIDTH_IACT +: TRANS_BITWIDTH_IACT];
   assign sel_iact_enable = (iact_select_i == 0) ? 1'b0
-                         : iact_enable_i[iact_select_i-1];
+                         : iact_enable_i[iact_select_index];
 
   genvar gi;
   generate
@@ -218,8 +219,11 @@ module PE_simple #(
   // The PARALLEL_MACS lanes are unpacked into consecutive SPad addresses so that
   // wght_data_spad[k] holds the k-th weight in row-major (i*M0 + m) order.
   reg [WGHT_DATA_ADDR_BITWIDTH-1:0] wght_spad_waddr;
+  wire [31:0] wght_spad_waddr_ext  = {{(32-WGHT_DATA_ADDR_BITWIDTH){1'b0}}, wght_spad_waddr};
+  wire [31:0] wght_spad_waddr_next = wght_spad_waddr_ext + PARALLEL_MACS;
   reg [WGHT_DATA_ADDR_BITWIDTH-1:0] wght_load_cnt;   // counts received words
 
+  wire [31:0] wght_addr_max_ext = {24'b0, data_stream_i[8:1]};
   integer wl;
   always @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -231,10 +235,10 @@ module PE_simple #(
       if (current_state_computing == IDLE && !wght_set) begin
         if (wght_enable_i && wght_ready_o) begin
           for (wl = 0; wl < PARALLEL_MACS; wl = wl + 1) begin
-            wght_data_spad[wght_spad_waddr + wl] <=
+            wght_data_spad[wght_spad_waddr_ext + wl] <=
               wght_data_i[wl*DATA_WGHT_BITWIDTH +: DATA_WGHT_BITWIDTH];
           end
-          wght_spad_waddr <= wght_spad_waddr + PARALLEL_MACS;
+          wght_spad_waddr <= wght_spad_waddr_next[WGHT_DATA_ADDR_BITWIDTH-1:0];
           wght_load_cnt   <= wght_load_cnt + 1;
           if (wght_load_cnt == wght_addr_max_reg) begin
             wght_set     <= 1;
@@ -270,7 +274,7 @@ module PE_simple #(
       case (current_state_stream)
         FIRST_PARAMS: if (enable_stream_i) begin
           stride_reg            <= data_stream_i[11:9];
-          wght_addr_max_reg     <= data_stream_i[8:1];
+          wght_addr_max_reg     <= wght_addr_max_ext[WGHT_DATA_ADDR_BITWIDTH-1:0];
           current_state_stream  <= SECOND_PARAMS;
         end
         SECOND_PARAMS: if (enable_stream_i) begin
@@ -312,7 +316,7 @@ module PE_simple #(
 
   // iact source mux: systolic pass-through or SPad
   wire [DATA_IACT_BITWIDTH-1:0] iact_src =
-      (SYSTOLIC_GEMM_EN && iact_pass_enable_i) ? iact_pass_data_i
+      ((SYSTOLIC_GEMM_EN != 0) && iact_pass_enable_i) ? iact_pass_data_i
                                                : iact_data_spad[i_idx];
 
   // Weight source: flat row-major address
@@ -449,7 +453,7 @@ module PE_simple #(
   // Systolic iact pass-through
   // =========================================================================
   generate
-    if (SYSTOLIC_GEMM_EN) begin : gen_systolic
+    if (SYSTOLIC_GEMM_EN != 0) begin : gen_systolic
       reg [DATA_IACT_BITWIDTH-1:0] iact_pass_data_reg;
       reg                           iact_pass_enable_reg;
       always @(posedge clk_i or negedge rst_ni) begin

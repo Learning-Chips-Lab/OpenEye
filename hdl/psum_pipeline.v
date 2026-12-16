@@ -29,7 +29,7 @@ module psum_pipeline #(
     parameter PSUM_OUTPUT_WORDS = 2,
     parameter LOOP_LIMIT_SIZE = 12,
     parameter TRANS_PSUM_WIDTH = 16,
-    parameter CYCLE_WIDTH = 16,
+    parameter CYCLE_WIDTH = 32,
     parameter CHANNEL_CYCLE_WIDTH = 16
 ) (
     input wire clk_i,
@@ -100,8 +100,8 @@ module psum_pipeline #(
     input wire [BUFFER_WIDTH-1:0] psum_cycle_addr_inc_3,
     input wire [BUFFER_WIDTH-1:0] psum_cycle_addr_inc_4,
 
-    output reg [(CLUSTERS*(NUM_GLB_PSUM+1)/2)-1:0] psum_buffer_en_r,
-    output reg [(CLUSTERS*(NUM_GLB_PSUM+1)/2)-1:0] psum_buffer_en_w,
+    output reg [(CLUSTERS*((NUM_GLB_PSUM+1)/2))-1:0] psum_buffer_en_r,
+    output reg [(CLUSTERS*((NUM_GLB_PSUM+1)/2))-1:0] psum_buffer_en_w,
     output     [(BUFFER_WIDTH*CLUSTERS*((NUM_GLB_PSUM+1)/2))-1:0] psum_buffer_addr,
     output reg [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_w,
     output reg [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_data_i_reg,
@@ -163,7 +163,9 @@ module psum_pipeline #(
   // address skips the sets that belong to the other transmissions.
   reg [7:0] filter_set_cnt;
   wire last_filter_set = filter_set_cnt == needed_wght_cycles - 1;
-  wire [BUFFER_WIDTH-1:0] psum_buffer_addr_next = psum_buffer_addr_storage + filters + (last_filter_set ? psum_addr_skip : 0);
+  wire [31:0] filters_ext = {26'b0, filters};
+  wire [BUFFER_WIDTH-1:0] psum_buffer_addr_next = psum_buffer_addr_storage + filters_ext[BUFFER_WIDTH-1:0]
+                                                + (last_filter_set ? psum_addr_skip : {BUFFER_WIDTH{1'b0}});
   reg [BUFFER_WIDTH-1:0] psum_buffer_addr_array [CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0][((NUM_GLB_PSUM+1)/2)-1:0];
   reg [1:0] fsm_x_cl_psum;
   reg [7:0] fsm_y_cl_psum;
@@ -194,6 +196,7 @@ module psum_pipeline #(
   localparam PACKED_WIDTH = 8 * WRITEBACK_WORDS;
   localparam PACKED_PER_DMA_WORD = DMA_BITWIDTH / PACKED_WIDTH;
   assign quant_stall = quantize_output & enable_dma_o & !ready_dma_i;
+  wire [DMA_BITWIDTH+PACKED_WIDTH-1:0] packed_shift = {packed_data_i, data_dma_o};
   reg [7:0] packed_cnt;
   reg [24-1:0] quant_word_cnt;
 
@@ -241,17 +244,28 @@ module psum_pipeline #(
   end
   reg ready_dma_i_q1;
   reg ready_dma_i_q2;
-  assign current_shift = quant_exp[current_filter];
+  // current_filter always stays below QUANT_AMOUNT.
+  localparam QUANT_INDEX_WIDTH = QUANT_AMOUNT <= 2 ? 1 : (QUANT_AMOUNT > 128 ? 8 : $clog2(QUANT_AMOUNT));
+  wire [QUANT_INDEX_WIDTH-1:0] quant_index = current_filter[QUANT_INDEX_WIDTH-1:0];
+  assign current_shift = quant_exp[quant_index];
 
   
   wire [3:0] psum_cluster_select_0_next;
   wire [3:0] psum_cluster_select_1_next;
   wire [3:0] psum_cluster_select_2_next;
   wire [3:0] psum_cluster_select_3_next;
-  assign psum_cluster_select_0_next = psum_cluster_select_0 + psum_cluster_inc_0 >= CLUSTERS ? psum_cluster_select_0 + psum_cluster_inc_0 - CLUSTERS : psum_cluster_select_0 + psum_cluster_inc_0;
-  assign psum_cluster_select_1_next = psum_cluster_select_1 + psum_cluster_inc_1 >= CLUSTERS ? psum_cluster_select_1 + psum_cluster_inc_1 - CLUSTERS : psum_cluster_select_1 + psum_cluster_inc_1;
-  assign psum_cluster_select_2_next = psum_cluster_select_2 + psum_cluster_inc_2 >= CLUSTERS ? psum_cluster_select_2 + psum_cluster_inc_2 - CLUSTERS : psum_cluster_select_2 + psum_cluster_inc_2;
-  assign psum_cluster_select_3_next = psum_cluster_select_3 + psum_cluster_inc_3 >= CLUSTERS ? psum_cluster_select_3 + psum_cluster_inc_3 - CLUSTERS : psum_cluster_select_3 + psum_cluster_inc_3;
+  wire [31:0] psum_cluster_sum_0  = {28'b0, psum_cluster_select_0} + {28'b0, psum_cluster_inc_0};
+  wire [31:0] psum_cluster_wrap_0 = psum_cluster_sum_0 >= CLUSTERS ? psum_cluster_sum_0 - CLUSTERS : psum_cluster_sum_0;
+  assign psum_cluster_select_0_next = psum_cluster_wrap_0[3:0];
+  wire [31:0] psum_cluster_sum_1  = {28'b0, psum_cluster_select_1} + {28'b0, psum_cluster_inc_1};
+  wire [31:0] psum_cluster_wrap_1 = psum_cluster_sum_1 >= CLUSTERS ? psum_cluster_sum_1 - CLUSTERS : psum_cluster_sum_1;
+  assign psum_cluster_select_1_next = psum_cluster_wrap_1[3:0];
+  wire [31:0] psum_cluster_sum_2  = {28'b0, psum_cluster_select_2} + {28'b0, psum_cluster_inc_2};
+  wire [31:0] psum_cluster_wrap_2 = psum_cluster_sum_2 >= CLUSTERS ? psum_cluster_sum_2 - CLUSTERS : psum_cluster_sum_2;
+  assign psum_cluster_select_2_next = psum_cluster_wrap_2[3:0];
+  wire [31:0] psum_cluster_sum_3  = {28'b0, psum_cluster_select_3} + {28'b0, psum_cluster_inc_3};
+  wire [31:0] psum_cluster_wrap_3 = psum_cluster_sum_3 >= CLUSTERS ? psum_cluster_sum_3 - CLUSTERS : psum_cluster_sum_3;
+  assign psum_cluster_select_3_next = psum_cluster_wrap_3[3:0];
   wire [BUFFER_WIDTH-1:0] psum_cycle_addr_0_next;
   wire [BUFFER_WIDTH-1:0] psum_cycle_addr_1_next;
   wire [BUFFER_WIDTH-1:0] psum_cycle_addr_2_next;
@@ -388,7 +402,7 @@ module psum_pipeline #(
             if (enable_dma_i_reg) begin
               fsm_psum_cycle   <= fsm_psum_cycle + 1;
               psum_cycle_count <= psum_cycle_count + 1;
-              if (fsm_psum_cycle == trans_cycles_psum - 1) begin
+              if (fsm_psum_cycle == {{(32-TRANS_PSUM_WIDTH){1'b0}}, trans_cycles_psum} - 1) begin
                 fsm_psum_cycle <= 0;
                 psum_cnt       <= psum_buffer_addr_array[0][0][0] + 1;
               end
@@ -433,9 +447,10 @@ module psum_pipeline #(
                 end
               end else begin
                 psum_buffer_data_w <= (psum_buffer_data_w << CONV_DMA_PAYLOAD_WIDTH) |
-                    data_dma_i_reg[0+:CONV_DMA_PAYLOAD_WIDTH];
+                    {{(TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-CONV_DMA_PAYLOAD_WIDTH){1'b0}},
+                     data_dma_i_reg[0+:CONV_DMA_PAYLOAD_WIDTH]};
                 psum_buffer_en_w <= 0;
-                if (psum_cycle_count == CONV_BIAS_CYCLES - 1) begin
+                if ({24'b0, psum_cycle_count} == CONV_BIAS_CYCLES - 1) begin
                   psum_cycle_count <= 0;
                   for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
                     for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
@@ -475,10 +490,10 @@ module psum_pipeline #(
           if ((wght_enable_i_reg == 0) & (iact_enable_i_oep_w == 0)) begin
             fsm_psum_cycle <= fsm_psum_cycle + 1;
           end
-          psum_buffer_en_r <= {(((NUM_GLB_PSUM*CLUSTERS)+1)/2){1'd1}};
+          psum_buffer_en_r <= {(CLUSTERS*((NUM_GLB_PSUM+1)/2)){1'd1}};
           // OpenEye_Parallel starts the next pass after psum_transmitted was high for
           // 2 * needed_y_cls cycles, so wait as long before looking at the PEs again.
-          if (fsm_psum_cycle == (needed_y_cls_reg << 1) + 2) begin
+          if (fsm_psum_cycle == ({{(32-$clog2(CLUSTER_ROWS+1)){1'b0}}, needed_y_cls_reg} << 1) + 2) begin
             fsm_psum_cycle         <= 0;
             psum_ready_i_reg       <= {(NUM_GLB_PSUM*CLUSTER_ROWS*CLUSTER_COLUMNS){1'd1}};
             fsm_psum_last_state    <= WAIT_TO_SEND_READY_SIGNAL;
@@ -491,7 +506,7 @@ module psum_pipeline #(
           if (psum_ready_i_reg != 0) begin
             psum_ready_i_reg <= psum_ready_i_reg;
           end
-          psum_buffer_en_r <= {(((NUM_GLB_PSUM*CLUSTERS)+1)/2){1'd1}};
+          psum_buffer_en_r <= {(CLUSTERS*((NUM_GLB_PSUM+1)/2)){1'd1}};
           if ((results_ready == 0) & (psum_ready_i_reg != 0)) begin
             results_ready = 1;
             for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
@@ -582,7 +597,7 @@ module psum_pipeline #(
           if (results_ready) begin
             fsm_psum_cycle      <= fsm_psum_cycle + 1;
           end
-          if (fsm_psum_cycle == filters) begin
+          if (fsm_psum_cycle == filters_ext) begin
             fsm_psum_cycle         <= 0;
             psum_transmitted       <= 1;
             if ((finished_cycles_psum == needed_cycles - 1)) begin
@@ -642,7 +657,7 @@ module psum_pipeline #(
               fsm_psum_cycle            <= 0;
               psum_buffer_data_temp_reg <= psum_readout_src;
               fsm_psum_current_state    <= PSUM_SEND_RESULTS;
-              psum_buffer_en_r          <= {(((NUM_GLB_PSUM*CLUSTERS)+1)/2){1'd1}};
+              psum_buffer_en_r          <= {(CLUSTERS*((NUM_GLB_PSUM+1)/2)){1'd1}};
               psum_cycle_loop_cnt_1       <= 1;
               for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
                 for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
@@ -813,7 +828,7 @@ module psum_pipeline #(
             if (CLUSTERS != 1) begin 
               for (cc_psum = 0; cc_psum < TRANS_WORDS; cc_psum = cc_psum + 1) begin
                 if (cc_psum < WRITEBACK_WORDS)
-                  if (fsm_psum_cycle < fsm_psum_limit - 8) begin
+                  if (fsm_psum_cycle < {8'b0, fsm_psum_limit} - 8) begin
                     pre_quantized_value[cc_psum] <= psum_lanes[cc_psum*TRANS_BITWIDTH_PSUM+:TRANS_BITWIDTH_PSUM];
                   end else begin
                     pre_quantized_value[cc_psum] <= 0;
@@ -822,20 +837,20 @@ module psum_pipeline #(
                   pre_quantized_value[cc_psum] <= 0;
               end
               psum_cluster_select_0 <= psum_cluster_select_0_next;
-              psum_cluster_select   <= psum_cluster_select_0_next;
+              psum_cluster_select   <= psum_cluster_select_0_next[PSUM_CLSUTER_SELECT_WIDTH-1:0];
               psum_select_cnt_0     <= psum_select_cnt_0 + 1;
               if (psum_select_cnt_0 == psum_cluster_limit_0) begin
                 psum_select_cnt_0   <= 0;
                 psum_cluster_select_0 <= psum_cluster_select_1_next;
                 psum_cluster_select_1 <= psum_cluster_select_1_next;
-                psum_cluster_select   <= psum_cluster_select_1_next;
+                psum_cluster_select   <= psum_cluster_select_1_next[PSUM_CLSUTER_SELECT_WIDTH-1:0];
                 psum_select_cnt_1 <= psum_select_cnt_1 + 1;
                 if (psum_select_cnt_1 == psum_cluster_limit_1) begin
                   psum_select_cnt_1     <= 0;
                   psum_cluster_select_0 <= psum_cluster_select_2_next;
                   psum_cluster_select_1 <= psum_cluster_select_2_next;
                   psum_cluster_select_2 <= psum_cluster_select_2_next;
-                  psum_cluster_select   <= psum_cluster_select_2_next;
+                  psum_cluster_select   <= psum_cluster_select_2_next[PSUM_CLSUTER_SELECT_WIDTH-1:0];
                   psum_select_cnt_2 <= psum_select_cnt_2 + 1;
                   if (psum_select_cnt_2 == psum_cluster_limit_2) begin
                     psum_select_cnt_2     <= 0;
@@ -843,7 +858,7 @@ module psum_pipeline #(
                     psum_cluster_select_1 <= psum_cluster_select_3_next;
                     psum_cluster_select_2 <= psum_cluster_select_3_next;
                     psum_cluster_select_3 <= psum_cluster_select_3_next;
-                    psum_cluster_select   <= psum_cluster_select_3_next;
+                    psum_cluster_select   <= psum_cluster_select_3_next[PSUM_CLSUTER_SELECT_WIDTH-1:0];
                     psum_select_cnt_3     <= psum_select_cnt_3 + 1;
                     if (psum_select_cnt_3 == psum_cluster_limit_3) begin
                       psum_select_cnt_3     <= 0;
@@ -859,7 +874,7 @@ module psum_pipeline #(
             end else begin
               for (cc_psum = 0; cc_psum < TRANS_WORDS; cc_psum = cc_psum + 1) begin
                 if (cc_psum < WRITEBACK_WORDS)
-                  if (fsm_psum_cycle < fsm_psum_limit - 8) begin
+                  if (fsm_psum_cycle < {8'b0, fsm_psum_limit} - 8) begin
                     pre_quantized_value[cc_psum] <= psum_lanes[cc_psum*TRANS_BITWIDTH_PSUM+:TRANS_BITWIDTH_PSUM];
                   end else begin
                     pre_quantized_value[cc_psum] <= 0;
@@ -871,7 +886,7 @@ module psum_pipeline #(
           end
           psum_cycle_addr_0     <= psum_cycle_addr_0_next;
           psum_cycle_loop_cnt_0 <= psum_cycle_loop_cnt_0 + 1;
-          if ((psum_cycle_loop_cnt_0 == psum_cycle_loop_limit_0)) begin
+          if ((psum_cycle_loop_cnt_0 == {{(24-LOOP_LIMIT_SIZE){1'b0}}, psum_cycle_loop_limit_0})) begin
             psum_cycle_loop_cnt_0 <= 0;
             psum_cycle_addr_0     <= psum_cycle_addr_1_next;
             psum_cycle_addr_1     <= psum_cycle_addr_1_next;
@@ -913,7 +928,7 @@ module psum_pipeline #(
           end
 
           fsm_psum_cycle <= fsm_psum_cycle + 1;
-          if (fsm_psum_cycle == fsm_psum_limit) begin
+          if (fsm_psum_cycle == {8'b0, fsm_psum_limit}) begin
             fsm_psum_cycle              <= 0;
             fsm_psum_last_state         <= SEND_PSUM_TO_IACT;
             fsm_psum_current_state      <= PSUM_IDLE;
@@ -936,7 +951,7 @@ module psum_pipeline #(
           last_data_o  <= 0;
         end
         if (packed_valid_i & !quant_stall & (quant_word_cnt != output_words)) begin
-          data_dma_o <= {packed_data_i, data_dma_o} >> PACKED_WIDTH;
+          data_dma_o <= packed_shift[PACKED_WIDTH+:DMA_BITWIDTH];
           packed_cnt <= packed_cnt + 1;
           if (packed_cnt == PACKED_PER_DMA_WORD - 1) begin
             packed_cnt     <= 0;
@@ -994,9 +1009,9 @@ generate
         .clk_i          (clk_i),
         .rst_n          (rst_n),
         .en_i           (!quant_stall),
-        .quant_mant     (quant_mant[current_filter]),
+        .quant_mant     (quant_mant[quant_index]),
         .psum_data      (pre_quantized_value[gi]),
-        .quant_offset   (quant_offset[current_filter]),
+        .quant_offset   (quant_offset[quant_index]),
         .current_shift  (current_shift),
         .quantized_value(quant_result[gi])
     );

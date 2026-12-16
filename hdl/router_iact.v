@@ -196,12 +196,10 @@ module router_iact #(
   wire e13;
   wire e20;
   wire e21;
-  wire e22;
   wire e23;
   wire e30;
   wire e31;
   wire e32;
-  wire e33;
   wire r00;
   wire r01;
   wire r02;
@@ -231,13 +229,11 @@ module router_iact #(
   ///East/West
   assign data_dst_port_2 = ({DATA_WIDTH{e02 & ~e12 & ~e32}}                      & data_src_port_0)
                          | ({DATA_WIDTH{~e02 & e12 & ~e32}}               & data_src_port_1)
-      //| ({DATA_WIDTH{~e02 & ~e12 & e22}}        & data_src_port_2)
-      | ({DATA_WIDTH{LEFT_CLUSTER}} & ({DATA_WIDTH{~e02 & ~e12 & e32}} & data_src_port_3));
+      | ({DATA_WIDTH{LEFT_CLUSTER != 0}} & ({DATA_WIDTH{~e02 & ~e12 & e32}} & data_src_port_3));
   ///South
   assign data_dst_port_3 = ({DATA_WIDTH{e03 & ~e13 & ~e23}}                      & data_src_port_0)
                          | ({DATA_WIDTH{~e03 & e13 & ~e23}}               & data_src_port_1)
-                         | ({DATA_WIDTH{LEFT_CLUSTER}} & ({DATA_WIDTH{~e03 & ~e13 & e23}}        & data_src_port_2));
-  //| ({DATA_WIDTH{~e03 & ~e13 & ~e23 & e33}} & data_src_port_3);
+                         | ({DATA_WIDTH{LEFT_CLUSTER != 0}} & ({DATA_WIDTH{~e03 & ~e13 & e23}}        & data_src_port_2));
 
   ///Destination Port: Enable
   ////////////////////////////////////////
@@ -271,14 +267,12 @@ module router_iact #(
 
   assign e20 = (2'd2 == router_mode_i[5:4]) & router_mode_i[0] ? enable_src_port_2 : 0;
   assign e21 = (2'd2 == router_mode_i[5:4]) & router_mode_i[1] ? enable_src_port_2 : 0;
-  assign e22 = (2'd2 == router_mode_i[5:4]) & router_mode_i[2] ? 0 : 0;
   assign e23 = (2'd2 == router_mode_i[5:4]) & router_mode_i[3] ? enable_src_port_2 : 0;
 
   assign e30 = (2'd3 == router_mode_i[5:4]) & router_mode_i[0] ? enable_src_port_3 : 0;
   assign e31 = (2'd3 == router_mode_i[5:4]) & router_mode_i[1] ? enable_src_port_3 : 0;
   //assign e32 = (2'd3 == router_mode_i[5:4]) & router_mode_i[2] ? enable_src_port_3 : 0;
   assign e32 =  0;
-  assign e33 = (2'd2 == router_mode_i[5:4]) & router_mode_i[3] ? 0 : 0;
 
   ///Destination Port: Ready
   ////////////////////////////////////////
