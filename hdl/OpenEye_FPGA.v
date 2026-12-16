@@ -66,8 +66,6 @@
 ///   SERIAL                - Enables serial execution mode
 ///   PARALLEL_MACS         - Number of parallel MAC units
 ///   SPARSITY_EN           - Enables sparse-mode operation
-///   ADDR_IACT_BITWIDTH    - Address width for activation memories
-///   ADDR_WGHT_BITWIDTH    - Address width for weight memories
 ///   DATA_IACT_BITWIDTH    - Width of activation data
 ///   DATA_WGHT_BITWIDTH    - Width of weight data
 ///   TRANSMISSIONS         - Number of DMA transmissions
@@ -90,8 +88,6 @@
 ///   ROUTER_MODES_WGHT     - Router mode count for weight traffic
 ///   ROUTER_MODES_PSUM     - Router mode count for partial-sum traffic
 ///   DMA_BITWIDTH          - DMA data width
-///   BANO_MODES            - Batch-normalization modes
-///   AF_MODES              - Activation-function modes
 ///
 /// Ports:
 ///   clk_i                 - System clock input
@@ -142,8 +138,6 @@ module OpenEye_FPGA #(
     parameter IS_TOPLEVEL   = 1,
     parameter SERIAL        = 1,
 
-    parameter ADDR_IACT_BITWIDTH = 4,
-    parameter ADDR_WGHT_BITWIDTH = 8,
 
     parameter DATA_IACT_BITWIDTH = 8,
     parameter DATA_WGHT_BITWIDTH = 8,
@@ -179,12 +173,8 @@ module OpenEye_FPGA #(
     parameter WGHT_PER_PE = 96,
 
     parameter IACT_MEM_ADDR_WORDS = 512,
-    parameter IACT_FSM_CYCL_WORDS = IACT_PER_PE + IACT_ADDR_PER_PE,
-    parameter WGHT_FSM_CYCL_WORDS = WGHT_PER_PE + WGHT_ADDR_PER_PE,
     parameter PSUM_MEM_ADDR_WORDS = 768,
 
-    parameter IACT_MEM_ADDR_BITS = $clog2(IACT_MEM_ADDR_WORDS),
-    parameter PSUM_MEM_ADDR_BITS = $clog2(PSUM_MEM_ADDR_WORDS),
 
     parameter ROUTER_MODES_IACT = 6,
     parameter ROUTER_MODES_WGHT = 1,
@@ -208,11 +198,8 @@ module OpenEye_FPGA #(
 
 
     //Number of Words per PE
-    parameter BANO_MODES = 2,
-    parameter AF_MODES   = 4,
 
     // Converter
-    parameter BITWIDTH_IACT = TRANS_BITWIDTH_IACT / 2,
     parameter TRANS_IACT_WIDTH = 24,
     parameter TRANS_WGHT_WIDTH = 24,
     parameter TRANS_PSUM_WIDTH = 24,
@@ -232,17 +219,12 @@ module OpenEye_FPGA #(
     parameter integer EXPONENT_WIDTH = 7,  
     parameter integer MANTISSA_WIDTH = 25,
 
-    localparam FINAL_DATA_IACT_BITWIDTH = SPARSITY_EN ? 4 + DATA_IACT_BITWIDTH : DATA_IACT_BITWIDTH,
     localparam FINAL_DATA_WGHT_BITWIDTH = SPARSITY_EN ? 4 + DATA_WGHT_BITWIDTH : DATA_WGHT_BITWIDTH,
 
     localparam integer IACT_RAM_CELLS_VALUES_PER_WORD = 8,
     localparam integer IACT_RAM_CELLS_WORD_BITWIDTH = DATA_IACT_BITWIDTH * IACT_RAM_CELLS_VALUES_PER_WORD,
     localparam integer WGHT_RAM_CELLS_WORD_BITWIDTH = FINAL_DATA_WGHT_BITWIDTH * PARALLEL_MACS * NUM_GLB_WGHT,
-    localparam integer PSUM_RAM_CELLS_WORD_BITWIDTH = DATA_PSUM_BITWIDTH * 2,
 
-    localparam IACT_WORDS_IN_RAM = IACT_RAM_CELLS_WORD_BITWIDTH / DATA_IACT_BITWIDTH,
-    localparam MAX_CHANNELS_IACT_GLB   = 2,
-    localparam PSUM_TO_IACT_CYCLES = (CLUSTER_COLUMNS * NUM_GLB_PSUM) == 4 ? 2 : 1,
     localparam integer IACT_CYCLES_ONE_WORD_ALL_CELLS = ((IACT_RAM_CELLS * IACT_RAM_CELLS_WORD_BITWIDTH) + DMA_BITWIDTH - 1) / DMA_BITWIDTH,
     localparam IACT_CELL_INPUT_WIDTH = IACT_CYCLES_ONE_WORD_ALL_CELLS * DMA_BITWIDTH,
     localparam integer IACT_ONE_WORD_ALL_RAM = (IACT_RAM_CELLS*IACT_RAM_CELLS_WORD_BITWIDTH)/DMA_BITWIDTH,
@@ -252,16 +234,10 @@ module OpenEye_FPGA #(
     localparam WGHT_CELL_INPUT_WIDTH = WGHT_CYCLES_ONE_WORD_ALL_CELLS * DMA_BITWIDTH,
     localparam integer WGHT_ONE_WORD_ALL_RAM = ((CLUSTERS*WGHT_RAM_CELLS_WORD_BITWIDTH)+DMA_BITWIDTH-1)/DMA_BITWIDTH,
 
-    localparam integer PSUM_RAM_CELLS = CLUSTERS * ((NUM_GLB_PSUM+1)/2),
-    localparam integer PSUM_CYCLES_ONE_WORD_ALL_CELLS = ((PSUM_RAM_CELLS * PSUM_RAM_CELLS_WORD_BITWIDTH) + DMA_BITWIDTH - 1) / DMA_BITWIDTH,
-    localparam         PSUM_CELL_INPUT_WIDTH = PSUM_CYCLES_ONE_WORD_ALL_CELLS * DMA_BITWIDTH,
-    localparam integer PSUM_ONE_WORD_ALL_RAM = ((CLUSTERS*PSUM_RAM_CELLS_WORD_BITWIDTH)+DMA_BITWIDTH-1)/DMA_BITWIDTH,
     localparam integer QUANT_TRANS_CYCLES = (((OFFSET_WIDTH + EXPONENT_WIDTH + MANTISSA_WIDTH) * QUANT_AMOUNT) + DMA_BITWIDTH - 1)/DMA_BITWIDTH,
     localparam integer QUANT_TRANS_WIDTH = QUANT_TRANS_CYCLES * DMA_BITWIDTH,
 
-    localparam integer TEMP_WORDS_PSUM_TO_IACT = IACT_RAM_CELLS_VALUES_PER_WORD/TRANS_WORDS,
 
-    localparam integer TEMP_BITS_PSUM_TO_IACT = IACT_RAM_CELLS_VALUES_PER_WORD * DATA_IACT_BITWIDTH * TEMP_WORDS_PSUM_TO_IACT,
 
     // One write-back group reads one cluster. Extra quantizer instances do
     // not add spatial lanes to that cluster or channels to the transpose.
@@ -357,8 +333,6 @@ reg [1023:0] fst_path;
   wire [6-1:0] needed_iact_cycles_reg;             // Number of iact router broadcast cycles per spatial position (from dma_storage).
   wire [$clog2(PSUM_PER_PE+1)-1:0] filters; // Output filters per PE batch; also the psum address stride (from dma_storage).
   wire [$clog2(WGHT_ADDR_PER_PE+1)-1:0] wght_addr_len_reg; // Weight address scratchpad length per PE (from dma_storage).
-  reg [$clog2(BANO_MODES)*NUM_GLB_PSUM-1:0] bano_cluster_mode_reg; // Batch-normalisation mode bits per psum GLB (set in GET_PARAMETERS, forwarded to OpenEye_Parallel).
-  reg [$clog2(AF_MODES)-1:0] af_cluster_mode_reg;  // Activation-function mode (set in GET_PARAMETERS, forwarded to OpenEye_Parallel).
   wire [4:0] input_activations;                  // Number of non-zero activations per MAC cycle (from dma_storage).
   wire [2:0] stride_x_dma;                       // Convolution stride in the x-direction (from dma_storage).
   wire [2:0] stride_y_dma;                       // Convolution stride in the y-direction (from dma_storage).
@@ -374,9 +348,6 @@ reg [1023:0] fst_path;
   wire [3:0] kernel_size_y;                      // Spatial kernel size (e.g. 3 for 3×3 conv); used to compute padding and iact_converter_max_cycles.
   wire [3:0] padding_x;                           // Zero-padding amount = (kernel_sizeX-1)/2.
   wire [3:0] padding_y;                           // Zero-padding amount = (kernel_sizeY-1)/2.
-  reg [DMA_BITWIDTH-1 : 0] fifo_data_i;          // Data word written into the output varlenFIFO (currently driven to 0).
-  reg fifo_read_i;                               // Read strobe for the output varlenFIFO (currently driven to 0).
-  reg fifo_write_i;                              // Write strobe for the output varlenFIFO (currently driven to 0).
   wire [3:0] psum_q;                     // Pipeline delay cycles through the psum GLB cluster (from dma_storage, forwarded to OpenEye_Parallel).
   reg [CLUSTERS-1:0] conv_array_reg;             // Bitmask: which clusters are enabled to receive a store-enable pulse in the current cycle. Rotated each iact-encode step for FC layers.
   reg [CLUSTERS-1:0] param_array_reg;            // Bitmask: which clusters receive a config-enable pulse. Initialised to start_param_array at GET_ROUTER_CONFIG.
@@ -385,7 +356,6 @@ reg [1023:0] fst_path;
   wire [7:0]needed_psum_storage_cycles_reg;      // How many PSUM accumulation passes are required before the final result is complete (from dma_storage).
   wire      pooling_mode;
   wire      gemm_mode;                    // Dataflow select from dma_storage: 0 = row-stationary conv, 1 = output-stationary GEMM.
-  reg [7:0] debug_reg;                           // Scratch debug register; written with small integer literals inside RECEIVE_PSUMS_TO_IACT to mark which packing branch was taken.
 
   // -----------------------------------------------------------------------
   // Main FSM State and Cycle Counters
@@ -395,13 +365,6 @@ reg [1023:0] fst_path;
   wire [TRANS_WGHT_WIDTH-1:0]       trans_cycles_wght; // Register for deciding, how many cycles are needed for transmissions for wght
   wire [TRANS_PSUM_WIDTH-1:0]       trans_cycles_psum; // Register for deciding, how many cycles are needed for transmissions for psum
   wire [24-1:0]                       iact_glb_writing_cycles;
-  reg [(CLUSTER_COLUMNS == 1 ? 1 : $clog2(CLUSTER_COLUMNS))-1:0] fsm_x_cl;          // Current cluster column being processed during weight loading.
-  reg [(CLUSTER_ROWS == 1 ? 1 : $clog2(CLUSTER_ROWS))-1:0] fsm_y_cl;             // Current cluster row being processed during weight loading.
-  reg [((NUM_GLB_IACT > 1) ? $clog2(NUM_GLB_IACT) : 1)-1:0] fsm_iact_r; // Current iact GLB index during iact loading.
-  reg [((NUM_GLB_WGHT > 1) ? $clog2(NUM_GLB_WGHT) : 1)-1:0] fsm_wght_r; // Current weight GLB index during GET_WGHT.
-  reg [$clog2(NUM_GLB_PSUM)-1:0] fsm_psum_r;           // Current psum GLB index during psum output; used by PSUM FSM.
-  reg [$clog2(NUM_GLB_PSUM)-1:0] fsm_psum_r_q;         // One-cycle delayed fsm_psum_r; compensates for the pipelined RAM read in PSUM_SEND_RESULTS.
-  reg results_ready;                                   // Local flag (combinatorial inside always block): AND of all active psum_enable_o or psum_ready_o signals.
   reg reset_cycle;                                     // Pulse that resets all iteration counters (current_cycle, iact_cycle_count, etc.) to 0.
   wire send_data_out;                                  // When 1: final results go directly to DMA output (PSUM_SEND_RESULTS). When 0: quantize and loop back as next-layer iact.
   wire [7:0] iact_x_line_repetitions;                  // How many times each iact x-line is reused across cluster columns (from dma_storage).
@@ -462,15 +425,6 @@ reg [1023:0] fst_path;
   // selects which physical half (ping / pong) of each cell is active,
   // allowing one half to be written while the other is being read.
   // -----------------------------------------------------------------------
-  reg          buffer_select;       // Legacy / unused; choose_iact_buffer is the active double-buffer selector.
-  reg [8-1:0]  buffer_addr_upper_limit; // Index of the cell just past the upper edge of the active write window (mod IACT_RAM_CELLS).
-  reg [8-1:0]  buffer_addr_lower_limit; // Index of the first cell in the active write window (mod IACT_RAM_CELLS).
-  wire [8-1:0] initial_upper_limit;       // Initial amount of Iact Clusters, that change in the first iteration
-  reg [8-1:0]  limit_increase_reg;         // How many cells the active window advances per y-line step in the psum to iact operation.
-  wire [4-1:0] overhang_discrepancy;       // Fractional part of (cells_per_line); accumulated to detect when an extra cell (+overhang) is needed.
-  reg [4-1:0]  overhang_counter;           // Running total of fractional increments; generates overhang pulse when >= MAX_CHANNELS_IACT_GLB*4.
-  reg          overhang;                   // Extra +1 added to upper_limit in the current step when overhang_counter wraps.
-  reg          overhang_delay;             // One-cycle delayed version of overhang; applied to lower_limit one cycle after upper_limit.
 
   // -----------------------------------------------------------------------
   // Weight Staging Buffer Control
@@ -484,7 +438,6 @@ reg [1023:0] fst_path;
   reg                                                  wght_buffer_en_w;            // Write enable for the weight staging RAM.
   reg [BUFFER_WIDTH_WGHT-1:0]                          wght_buffer_wr_addr;         // Write-address pointer; incremented each time a full weight row is assembled.
   reg [BUFFER_WIDTH_WGHT-1:0]                          wght_buffer_rd_addr;         // Read-address pointer; incremented each clock during the send phase.
-  reg [BUFFER_WIDTH_WGHT-1:0]                          wght_buffer_rd_addr_storage; // Saved read address to rewind to the start of the current weight block after each channel batch.
   reg [WGHT_CELL_INPUT_WIDTH-1:0]                      wght_buffer_data_w;          // Write-data bus: assembled from pairs of DMA words, one row per cycle.
   wire [TRANS_BITWIDTH_WGHT*CLUSTERS*NUM_GLB_WGHT-1:0] wght_buffer_data_r;          // Read-data bus; directly assigned to wght_data_i_w → OpenEye_Parallel.
 
@@ -498,12 +451,10 @@ reg [1023:0] fst_path;
   wire  [CLUSTERS*((NUM_GLB_PSUM+1)/2)-1:0] psum_buffer_en_r;           // Per-buffer read-enable vector (one bit per RAM instance).
   wire  [CLUSTERS*((NUM_GLB_PSUM+1)/2)-1:0] psum_buffer_en_w;           // Per-buffer write-enable vector.
   wire [(BUFFER_WIDTH_PSUM*CLUSTERS*((NUM_GLB_PSUM+1)/2))-1:0] psum_buffer_addr; // Flattened address bus; driven from psum_buffer_addr_array.
-  reg  [BUFFER_WIDTH_PSUM-1:0] psum_buffer_addr_storage;              // Base address for the start of the current output page; advances by filters after each complete psum pass.
   wire  [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_w;  // Write-data bus to all psum buffers; MUXed between bias-load and PE-output paths.
   wire [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_buffer_data_r;  // Read-data bus from all psum buffers; fed into OpenEye_Parallel or into the quantizer.
 
   wire [BUFFER_WIDTH_WGHT-1:0] wghts_per_pe;   // Total weight words loaded; used as the upper-bound of the weight-send loop.
-  wire  [BUFFER_WIDTH_PSUM-1:0] psum_cnt; // Total psum words in one output pass; set at end of GET_BIAS from the bias buffer depth.
 
   // -----------------------------------------------------------------------
   // Iact Stream Loading Registers
@@ -522,15 +473,11 @@ reg [1023:0] fst_path;
   reg  unsigned [CURRENT_BUFFER_WIDTH-1:0] current_buffer;   // Index of the cell currently being written; increments each DMA word.
   wire unsigned [11:0] iact_size_x;       // Feature map width in pixels (from dma_storage).
   wire unsigned [ 7:0] iact_size_y;       // Feature map height in pixels (from dma_storage).
-  wire unsigned [11:0] iact_size_c;      // Total input channel count for this PE batch; computed in GET_ROUTER_CONFIG as iact_channels_per_pe * iact_channel_max_cycles.
   wire unsigned [11:0] psum_size_x;       // Output map width in pixels (from dma_storage).
   wire unsigned [ 7:0] psum_size_y;       // Output map height in pixels (from dma_storage).
-  wire unsigned [ 2:0] channel_div_trans;
   wire unsigned [ 3:0] iact_channels_per_pe;             // Channels assigned to one PE (from dma_storage).
-  wire unsigned [ 3:0] iact_channels_per_pe_next_layer;  // Channel count for the next layer (from dma_storage); used when routing psums back as iact.
   reg  unsigned [CHANNEL_CYCLE_WIDTH-1:0] iact_channels_counter;             // Counts which channel batch [0..iact_channel_max_cycles-1] is currently being processed.
   wire unsigned [CHANNEL_CYCLE_WIDTH-1:0] iact_channel_max_cycles;          // Total number of channel batches per layer pass (from dma_storage).
-  wire unsigned [15:0] psum_x_all_cluster;               // Psum X with multiple channels counting seperate
   wire unsigned [ 3:0] iact_x_per_cluster;
   wire unsigned [11:0] iact_x_add_up;
 
@@ -540,7 +487,6 @@ reg [1023:0] fst_path;
   // The gen_RAM_wires generate block connects these regs to the RAM ports.
   // -----------------------------------------------------------------------
   reg  [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer;                                       // Selects the active half of the double-buffer (address MSB); toggled between layers via choose_iact_buffer_input/output.
-  reg  [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_storage;                                       // Selects the active half of the double-buffer (address MSB); toggled between layers via choose_iact_buffer_input/output.
   wire [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_input;                                // Value choose_iact_buffer should take when the host is loading new activations (from dma_storage).
   wire [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_output;                               // Value choose_iact_buffer should take when psums are being written back as activations (from dma_storage).
   wire fully_connected_layer;                                   // When 1: layer is a fully-connected (FC) layer; modifies iact packing and weight/psum addressing (from dma_storage).
@@ -554,7 +500,7 @@ reg [1023:0] fst_path;
   // shared 32-cell buffer and produces the packed, sparse-encoded iact
   // streams for the corresponding PE cluster in OpenEye_Parallel.
   // -----------------------------------------------------------------------
-  reg [37:0] iact_converter_params_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0]; // Packed config word per converter: [35:32]=row_offset, [31:24]=x, [23:16]=y, [15:8]=size_x, [7:0]=channel_start.
+  reg [11:0] iact_converter_params_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0]; // Packed config word per converter: [11:8]=row_offset, [7:0]=x.
   reg iact_converter_en_cfg_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];        // Pulse: latch iact_converter_params_reg into the converter's internal registers.
   reg iact_converter_en_store_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];      // Pulse: run one store step inside the converter (reads from shared buffer, writes to internal FIFO).
   reg iact_converter_en_enc_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];        // Pulse: run one encode step (outputs one word to the iact GLB interface).
@@ -573,13 +519,6 @@ reg [1023:0] fst_path;
   reg converters_ready; // Combinatorial flag set in START_CONVERTER: AND of all iact_converter_ready_w signals. Transitions to CONVERT_IACT when high.
 
   // Legacy pipeline-stage registers for the old converter path (superseded by iact_stream_constructor; retained for potential future use)
-  reg buffer_r_en_reg[IACT_RAM_CELLS-1:0];
-  reg [2:0] iact_converter_n_1_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];
-  reg [3:0] iact_converter_mem_off_1_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];
-  reg [2:0] iact_converter_n_2_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];
-  reg [3:0] iact_converter_mem_off_2_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];
-  reg [2:0] iact_converter_n_3_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];
-  reg [3:0] iact_converter_mem_off_3_reg[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];
   reg [10-1:0] iact_to_psum_x_pos_counter;
   wire[10-1:0] iact_to_psum_x_pos_counter_next;
   assign iact_to_psum_x_pos_counter_next = iact_to_psum_x_pos_counter + 4;
@@ -592,7 +531,6 @@ reg [1023:0] fst_path;
   reg [1:0]iact_to_psum_start_shifting;
   reg [1:0]iact_to_psum_start_shifting_q;
 
-  reg iact_ready;                     // Legacy iact-ready flag (not used in current path).
   reg iact_converter_enc_enable;      // Global gate: when high, enables the enc-enable pulse distribution to all converters.
   reg iact_converter_params_enable;   // Global gate: when high, enables the params-enable pulse distribution to all converters.
 
@@ -604,7 +542,6 @@ reg [1023:0] fst_path;
   wire [11:0] iact_x_pos_inc;
   wire [7:0] iact_words_per_compute;
   reg [12:0] iact_converter_cycles;                  // Current y-line counter [0..iact_converter_max_cycles-1]; drives the sliding window advancement.
-  reg [7:0] iact_converter_buffer_addr_cycles;      // Sub-counter [0..iact_converter_buffer_addr_max_cycles-1]; controls how often the buffer address advances.
 
 
   // -----------------------------------------------------------------------
@@ -633,13 +570,8 @@ reg [1023:0] fst_path;
   wire [CLUSTERS*NUM_GLB_WGHT-1:0] wght_ready_o_reg;   // Back-pressure from OpenEye_Parallel weight inputs; all bits high when the PE array is ready for the next weight word.
 
   // Legacy iact wires (superseded by iact_*_oep_w wires driven from iact_stream_constructor)
-  wire [TRANS_BITWIDTH_IACT*CLUSTERS*NUM_GLB_IACT-1:0] iact_data_i_wire;
-  wire [CLUSTERS*NUM_GLB_IACT-1:0] iact_enable_i_wire;
-  wire [CLUSTERS*NUM_GLB_IACT-1:0] iact_ready_o_wire;
-  wire [PES*CLUSTERS*$clog2(NUM_GLB_IACT+1)-1:0] iact_choose_i;
 
   // Psum input to OpenEye_Parallel: bias values and previously accumulated psums are fed in from psum_buffer_.
-  wire [TRANS_BITWIDTH_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] psum_data_i_reg;  // Registered copy of psum_buffer_data_r; driven into OpenEye_Parallel in CALCULATE_PSUM.
   wire [CLUSTERS*NUM_GLB_PSUM-1:0] psum_enable_i_reg;                    // Per-GLB enable signals for the psum input; set in CALCULATE_PSUM and PSUM_GET_RESULTS.
   wire [CLUSTERS*NUM_GLB_PSUM-1:0] psum_ready_o_reg;                    // Back-pressure: PE psum input is ready to accept data.
 
@@ -655,9 +587,6 @@ reg [1023:0] fst_path;
 
   //Output Registers for counting and delaying output (AXI Stream)
 
-  reg [DMA_BITWIDTH-1 : 0] data_dma_o_q1;
-  reg [DMA_BITWIDTH-1 : 0] data_dma_o_q2;
-  reg [             2 : 0] data_dma_o_counter;
   //#######################
   // Main FSM State Encoding
   // The main FSM (fsm_current_state) drives the overall layer-execution
@@ -694,11 +623,7 @@ reg [1023:0] fst_path;
   // The PSUM FSM (fsm_psum_current_state) runs concurrently with the main FSM
   // and manages the partial-sum pipeline from compute-trigger to final output.
   localparam PSUM_IDLE                 = 0; // Idle; absorbs bias writes (GET_BIAS) and waits for compute_reg.
-  localparam WAIT_TO_SEND_READY_SIGNAL = 1; // Waits until wght/iact enables go to 0, then asserts psum_ready_i_reg after 16 cycles.
-  localparam CALCULATE_PSUM            = 2; // Feeds bias data from psum_buffer into OpenEye_Parallel; waits for psum_ready_o to confirm receipt.
-  localparam PSUM_GET_RESULTS          = 3; // Captures psum_data_o_w from OpenEye_Parallel into psum_buffer_; counts until filters results collected.
   localparam WAIT_FOR_SENDING_RESULTS  = 4; // Decides next action: PSUM_SEND_RESULTS (send_data_out=1) or SEND_PSUM_TO_IACT / PSUM_IDLE.
-  localparam PSUM_SEND_RESULTS         = 5; // Streams psum buffer contents to data_dma_o; iterates over all clusters, GLBs, and filter positions.
   localparam SEND_PSUM_TO_IACT         = 6; // Quantizes psum values and writes results into quantized_value_reg for the main FSM to pack into the iact buffer.
 
   reg [3:0] fsm_current_state;  // Current state of the main FSM.
@@ -722,10 +647,6 @@ reg [1023:0] fst_path;
   reg [12:0] fsm_sending_cycle;// Cycle counter within the send phase; drives weight buffer read pointer and wght_enable_i_reg mask.
   wire [31:0] fsm_sending_cycle_ext = {19'b0, fsm_sending_cycle};
   wire [31:0] wghts_per_pe_ext      = {{(32-BUFFER_WIDTH_WGHT){1'b0}}, wghts_per_pe};
-  reg [CLUSTERS*NUM_GLB_WGHT-1:0] flat_help_var_send; // Temporary variable for building the wght_enable_i_reg bitmask (blocking assignment).
-  reg [CLUSTERS*NUM_GLB_WGHT-1:0] temp_var;           // Scratch variable used when computing the weight-enable bitmask for partial cluster rows.
-  reg [63:0] prepared_iact [31:0]; // Pre-assembled iact words (one per buffer cell); populated in Process 5 for later streaming (currently unused in main path).
-  localparam EXTENDEDBITS = 48 - NUM_GLB_WGHT; // Zero-padding width when building flat_help_var_send from a per-row weight-enable mask.
 
   wire [CLUSTERS*NUM_GLB_IACT-1:0] iact_ready_o_oep_w; // Back-pressure bus from OpenEye_Parallel iact inputs; all-ones when every iact GLB is ready for more data.
   
@@ -800,8 +721,6 @@ reg [1023:0] fst_path;
   //   fsm_iact_params_kernel - kernel index within the current y-line batch.
   //   iact_converter_x      - current x-pixel start coordinate assigned to column 0;
   //                           each column adds a*NUM_GLB_PSUM.
-  //   iact_converter_y      - current y-pixel coordinate (input row) being loaded.
-  //   iact_converter_c      - current input channel being loaded.
   //   fsm_row               - which CLUSTER_ROW slot currently receives params;
   //                           advances by needed_y_cls_reg each step.
   //   fsm_row_offset        - base offset for row interleaving; cycles 0..needed_y_cls_reg-1.
@@ -811,12 +730,9 @@ reg [1023:0] fst_path;
   //   - During GET_ROUTER_CONFIG: loads start_param_array into param_array_reg and
   //     resets fsm_iact_params to CLUSTER_ROWS.
   //   - During GET_WGHT / GET_IACT: iterates over rows and columns, writing
-  //     iact_converter_params_reg[col][row][35:0] with:
-  //       [35:32] fsm_row_offset  (strip offset for multi-row interleaving)
-  //       [31:24] iact_converter_x + col*NUM_GLB_PSUM  (x start)
-  //       [23:16] iact_converter_y  (y start, incremented at strip boundaries)
-  //       [15: 8] iact_size_x       (full input width)
-  //       [ 7: 0] iact_converter_c  (channel index)
+  //     iact_converter_params_reg[col][row] with:
+  //       [11: 8] fsm_row_offset  (strip offset for multi-row interleaving)
+  //       [ 7: 0] iact_converter_x + col*NUM_GLB_PSUM  (x start)
   //     and asserts iact_converter_en_cfg_reg[col][row] for one cycle.
   //   - During CONVERT_IACT (iact_converter_params_enable high): rotates
   //     param_array_reg by kernels_per_calc*(iact_size_x…) each cycle to
@@ -828,8 +744,6 @@ reg [1023:0] fst_path;
   reg [7:0] fsm_iact_params_y_line;// Y-line index within current kernel/y-line batch.
   reg [7:0] fsm_iact_params_kernel;// Kernel index within current y-line.
   reg unsigned [7:0] iact_converter_x;      // X-pixel origin for column 0; col k gets +k*NUM_GLB_PSUM.
-  reg unsigned [7:0] iact_converter_y;      // Y-pixel (row) coordinate currently being configured.
-  reg [7:0] iact_converter_c;      // Input channel index currently being configured.
   // additional register for fsm
   reg [$clog2(CLUSTER_ROWS+1)-1:0] fsm_row;        // Current CLUSTER_ROW target; steps by needed_y_cls_reg.
   reg [$clog2(CLUSTER_ROWS+1)-1:0] fsm_row_temp;   // Temporary next CLUSTER_ROW target.
@@ -841,7 +755,7 @@ reg [1023:0] fst_path;
   wire [ROW_INDEX_WIDTH-1:0] fsm_row_index = fsm_row[ROW_INDEX_WIDTH-1:0];
   wire [31:0] fsm_row_offset_ext = {{(32-$clog2(CLUSTER_ROWS*NUM_GLB_WGHT+1)){1'b0}}, fsm_row_offset};
   wire [31:0] fsm_row_offset_last = NUM_GLB_WGHT * ({{(32-$clog2(CLUSTER_ROWS+1)){1'b0}}, needed_y_cls_reg} - 1);
-  integer a, b, word, line;
+  integer a, b;
   always @(posedge clk_i, negedge rst_n) begin
   if (!rst_n) begin
     param_array_reg               <= 0;
@@ -849,8 +763,6 @@ reg [1023:0] fst_path;
     fsm_iact_params_y_line        <= 0;
     fsm_iact_params_kernel        <= 0;
     iact_converter_x              <= 0;
-    iact_converter_y              <= 0;
-    iact_converter_c              <= 0;
     fsm_row                       <= 0;
     fsm_row_temp                  <= 0;
     fsm_row_offset                <= 0;
@@ -900,28 +812,19 @@ reg [1023:0] fst_path;
         end
 
         for (a = 0; a < CLUSTER_COLUMNS; a=a+1) begin 
-          iact_converter_params_reg[a][fsm_row_index][37:32] <= fsm_row_offset_ext[5:0];
-          iact_converter_params_reg[a][fsm_row_index][15:8]  <= iact_x_add_up[7:0];  // not read by the converter
-          iact_converter_params_reg[a][fsm_row_index][7:0]   <= iact_converter_c;
+          iact_converter_params_reg[a][fsm_row_index][11:8] <= fsm_row_offset_ext[3:0];
 
           if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
             iact_converter_en_cfg_reg[a][fsm_row_index] <= 1;
           end
 
           if (fully_connected_layer) begin
-            iact_converter_params_reg[a][fsm_row_index][31:24] <= iact_converter_x;
-            iact_converter_params_reg[a][fsm_row_index][23:16] <= iact_converter_y;
+            iact_converter_params_reg[a][fsm_row_index][7:0] <= iact_converter_x;
           end else begin
             if ((a != 0) & (({4'b0, iact_converter_x} + a[7:0] * iact_x_per_cluster) >= iact_x_add_up)) begin
-              iact_converter_params_reg[a][fsm_row_index][31:24] <= 0;
+              iact_converter_params_reg[a][fsm_row_index][7:0] <= 0;
             end else begin
-              iact_converter_params_reg[a][fsm_row_index][31:24] <= iact_converter_x + a[7:0] * iact_x_per_cluster;
-            end
-            
-            if ((a != 0) & (({4'b0, iact_converter_x} + a[7:0] * iact_x_per_cluster) >= iact_x_add_up) & (fsm_iact_params_kernel == {3'b0, kernels_per_calc} - 1)) begin
-              iact_converter_params_reg[a][fsm_row_index][23:16] <= iact_converter_y + 1;
-            end else begin
-              iact_converter_params_reg[a][fsm_row_index][23:16] <= iact_converter_y;
+              iact_converter_params_reg[a][fsm_row_index][7:0] <= iact_converter_x + a[7:0] * iact_x_per_cluster;
             end
           end
         end
@@ -959,31 +862,8 @@ reg [1023:0] fst_path;
                   fsm_row_offset <= fsm_row_offset + NUM_GLB_WGHT;
                 end else begin
                   fsm_row_offset         <= 0;
-                  if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
-                    iact_converter_c <= iact_converter_c + 1;
-                  end else begin
-                    fsm_iact_params <= 0;
-                  end
-                  if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
-                    fsm_iact_params <= 0;
-                  end
-                  fsm_row <= 0;
-                  if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
-                    iact_converter_c <= iact_converter_c + {4'b0, iact_channels_per_pe};
-                  end
-                end
-              end
-              
-              if (!((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state))) begin
-                iact_converter_c <= iact_converter_c + {4'b0, iact_channels_per_pe};
-              end
-
-              // Channel Wrap-around
-              if ({4'b0, iact_converter_c} + {8'b0, iact_channels_per_pe} == iact_size_c) begin
-                iact_converter_c <= 0;
-                iact_converter_y <= iact_converter_y + 1;
-                if (iact_converter_y + 1 >= iact_size_y) begin
-                  iact_converter_y <= 0;
+                  fsm_iact_params        <= 0;
+                  fsm_row                <= 0;
                 end
               end
             end
@@ -996,8 +876,6 @@ reg [1023:0] fst_path;
       param_array_reg  <= 0;
       fsm_iact_params  <= 0;
       iact_converter_x <= 0;
-      iact_converter_y <= 0;
-      iact_converter_c <= 0;
       fsm_row          <= 0;
       fsm_row_offset   <= 0;
       for (a = 0; a < CLUSTER_COLUMNS; a=a+1) begin
@@ -1120,15 +998,14 @@ end
   //                                pointer at weight-reuse boundaries; fully reset when
   //                                iact_cycle_count wraps.
   //   wght_enable_i_reg          - per-GLB weight-enable bitmask for OpenEye_Parallel;
-  //                                built from the flat_help_var_send shift-OR procedure
-  //                                that maps active CLUSTER_ROWS to the wght bus.
+  //                                maps active CLUSTER_ROWS to the wght bus.
   //   compute_reg                - single-cycle pulse to start computation; asserted
   //                                after the last weight word is sent AND current_cycle==0.
   //
   // Weight-enable mask construction (fsm_sending_cycle > 2):
   //   For each row r in [0..CLUSTER_ROWS-1], if r*NUM_GLB_PSUM*CLUSTER_COLUMNS is
-  //   within the strip range, the corresponding NUM_GLB_WGHT bits are set in
-  //   flat_help_var_send; the mask is then mirrored to both CLUSTER_ROWS halves.
+  //   within the strip range, the corresponding NUM_GLB_WGHT bits are set; the
+  //   mask is then mirrored to both CLUSTER_ROWS halves.
   //   FC mode: all bits set unconditionally.
   //
   // reset_cycle / GET_PARAMETERS: fully resets send-phase state.
@@ -1141,15 +1018,10 @@ end
       wght_enable_i_reg           <= 0;
       wght_buffer_en_r            <= 0;
       wght_buffer_rd_addr         <= 0;
-      wght_buffer_rd_addr_storage <= 0;
       compute_reg                 <= 0;
       fc_readout_elapsed          <= 0;
       fc_compute_pending          <= 0;
       wght_sendable               <= 0;
-      flat_help_var_send           = 0;
-      for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-        prepared_iact[a] <= 0;
-      end
       for (a = 0; a < CLUSTER_COLUMNS; a=a+1) begin
         for (b = 0; b < CLUSTER_ROWS; b=b+1) begin
           iact_converter_en_enc_reg[a][b] <= 0;
@@ -1227,14 +1099,10 @@ end
                 wght_sendable <= 0;
               end
               if (iact_channels_counter == iact_channel_max_cycles -1) begin
-                //if (iact_channel_max_cycles != 1) begin
-                //  wght_buffer_rd_addr <= wght_buffer_rd_addr_storage;
                 //end
                 if (!fully_connected_layer && (iact_cycle_count == {{8 {1'd0}},needed_wght_cycles} - 1)) begin
                   wght_buffer_rd_addr <= wght_buffer_rd_addr;
-                  wght_buffer_rd_addr_storage <= wght_buffer_rd_addr;
                   wght_buffer_rd_addr         <= 0;
-                  wght_buffer_rd_addr_storage <= 0;
                 end
               end
             end
@@ -1259,10 +1127,6 @@ end
         fc_readout_elapsed  <= 0;
         fc_compute_pending  <= 0;
         wght_sendable       <= 1;
-        flat_help_var_send = 0;
-        for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
-          prepared_iact[a] <= 0;
-        end
         for (a = 0; a < CLUSTER_COLUMNS; a=a+1) begin
           for (b = 0; b < CLUSTER_ROWS; b=b+1) begin
             iact_converter_en_enc_reg[a][b] <= 0;
@@ -1275,12 +1139,10 @@ end
         wght_enable_i_reg              <= 0;
         wght_buffer_en_r               <= 0;
         wght_buffer_rd_addr            <= 0;
-        wght_buffer_rd_addr_storage    <= 0;
         compute_reg                    <= 0;
         fc_readout_elapsed             <= 0;
         fc_compute_pending             <= 0;
         wght_sendable                  <= 1;
-        flat_help_var_send              = 0;
         for (a = 0; a < CLUSTER_COLUMNS; a=a+1) begin
           for (b = 0; b < CLUSTER_ROWS; b=b+1) begin
             iact_converter_en_enc_reg[a][b] <= 0;
@@ -1292,13 +1154,10 @@ end
 
   // --- DMA output staging registers (main FSM Process 6) ---
   reg       write_dma_en;             // High for one cycle when a result word is ready on data_dma_o.
-  reg [2:0] write_dma_addr;           // Selects which of the 4 dma_storage target registers to write.
   reg [DMA_BITWIDTH-1:0] dma_data_i;  // Data word being sent back to the host via the DMA interface.
 
   // --- Iact buffer address counters (main FSM Process 6) ---
-  reg [15:0] select_ram_counter;  // Counts which of the 32 RAM_SP cells is currently being addressed
                                   // during GET_IACT, CONVERT_IACT and RECEIVE_PSUMS_TO_IACT.
-  reg [ 7:0] select_ram_offset;   // Additional offset into the active RAM cell address (within one cell).
                                   // (used when packing multiple iact bytes into one word).
 
   // --- Per-filter quantization parameters (loaded in GET_QUANTIZE / GET_OFFSET) ---
@@ -1323,7 +1182,7 @@ end
   //#######################
   reg                                                     iact_buffer_en_r   [IACT_RAM_CELLS-1:0]; // Per-cell read enable from FSM or converter.
   reg                                                     iact_buffer_en_w   [IACT_RAM_CELLS-1:0]; // Per-cell write enable from FSM or converter.
-  wire [                           BUFFER_WIDTH_IACT-1:0] iact_buffer_addr   [IACT_RAM_CELLS-1:0]; // Per-cell address (half-width; MSB is buffer_select).
+  wire [                           BUFFER_WIDTH_IACT-1:0] iact_buffer_addr   [IACT_RAM_CELLS-1:0]; // Per-cell address.
   reg [                        IACT_CELL_INPUT_WIDTH-1:0] iact_buffer_data_w;                      // Per-cell write data (64 bits).
   wire [ IACT_RAM_CELLS_WORD_BITWIDTH*IACT_RAM_CELLS-1:0] iact_buffer_data_r;                     // Active-half read data: unpacked from iact_buffer_data_r.
 
@@ -1331,30 +1190,6 @@ end
   // These registers coordinate the multi-cycle sequence of reading psum results
   // from psum_buffer_, optionally quantizing them, and streaming to the DMA output
   // (PSUM_SEND_RESULTS) or writing back to the iact buffer (SEND_PSUM_TO_IACT).
-  reg [7:0] psum_cycle_buffer_0;         // Counts GLB positions within a single cluster during result streaming.
-  reg [7:0] psum_cycle_buffer_1;         // Pipelined copy of psum_cycle_buffer_0 (1-cycle delay).
-  reg [7:0] psum_cycle_buffer_2;         // Pipelined copy of psum_cycle_buffer_0 (2-cycle delay).
-  reg [7:0] psum_cycle_buffer_3;         // Pipelined copy of psum_cycle_buffer_0 (3-cycle delay).
-  reg [7:0] psum_cycle_buffer_4;         // Pipelined copy of psum_cycle_buffer_0 (4-cycle delay); aligns with RAM read latency.
-  reg [3:0] sending_cluster_rows;        // Row-cluster index being read in PSUM_SEND_RESULTS.
-  wire [3:0] iteration_for_kernels;      // Tracks which kernel group is currently being output (multi-kernel layers).
-  reg [11:0] pcb_1;                      // Composite psum buffer address word, stage 1: {sending_clusters, psum_cycle_buffer_1}.
-  reg [11:0] pcb_2;                      // Composite psum buffer address word, stage 2: {sending_clusters, psum_cycle_buffer_2}.
-  reg [11:0] pcb_3;                      // Composite psum buffer address word, stage 3: {sending_clusters, psum_cycle_buffer_3}.
-  reg [ 7:0] psum_cycle_inc_0;           // Counts GLB positions within a single cluster during result streaming.
-  reg [ 7:0] psum_cycle_inc_1;           // Pipelined copy of psum_cycle_inc_0 (1-cycle delay).
-  reg [ 7:0] psum_cycle_inc_2;           // Pipelined copy of psum_cycle_inc_0 (2-cycle delay).
-  reg [ 7:0] psum_cycle_inc_3;           // Pipelined copy of psum_cycle_inc_0 (3-cycle delay).
-  reg [ 7:0] psum_cycle_inc_4;           // Pipelined copy of psum_cycle_inc_0 (4-cycle delay); aligns with RAM read latency.
-  reg [ 7:0] psum_cycle_limit_0;         // Counts GLB positions within a single cluster during result streaming.
-  reg [ 7:0] psum_cycle_limit_1;         // Pipelined copy of psum_cycle_limit_0 (1-cycle delay).
-  reg [ 7:0] psum_cycle_limit_2;         // Pipelined copy of psum_cycle_limit_0 (2-cycle delay).
-  reg [ 7:0] psum_cycle_limit_3;         // Pipelined copy of psum_cycle_limit_0 (3-cycle delay).
-  reg [ 7:0] psum_cycle_limit_4;         // Pipelined copy of psum_cycle_limit_0 (4-cycle delay); aligns with RAM read latency.
-  reg [11:0] pcb_inc_1;                  // Composite psum buffer address word, stage 1: {sending_clusters, psum_cycle_buffer_1}.
-  reg [11:0] pcb_inc_2;                  // Composite psum buffer address word, stage 2: {sending_clusters, psum_cycle_buffer_2}.
-  reg [11:0] pcb_inc_3;                  // Composite psum buffer address word, stage 3: {sending_clusters, psum_cycle_buffer_3}.
-  reg [3:0] fsm_psum_row_offset;         // Row offset used when iterating over cluster rows in PSUM_GET_RESULTS.
 
   // --- iact buffer next-address combinational signal ---
   // Asserted when the iact_stream_constructor is about to need the next buffer address
@@ -1364,40 +1199,25 @@ end
   reg        [           $clog2(2*IACT_RAM_CELLS)-1:0] current_pos_in_iact_glb;
   reg        [                                  3-1:0] relative_pos;
   reg        [                                    1:0] iact_channel_sending_cycle;
-  reg        [(8*DATA_IACT_BITWIDTH*NUM_GLB_IACT)-1:0] iact_input_window;
-  reg        [(2*DATA_IACT_BITWIDTH*NUM_GLB_IACT)-1:0] iact_input_window_q;
-  reg        [             (2*DATA_IACT_BITWIDTH)-1:0] iact_input_window_q2;
+  reg        [                             2*8*4-1:0] iact_input_window;
+  reg        [              (2*DATA_IACT_BITWIDTH)-1:0] iact_input_window_q;
   reg        [                                  1-1:0] psum_to_iact_offset; 
   reg        [                                  1-1:0] psum_to_iact_offset_q; 
   // Groups of the packer that are stored or sent, see pooling_unit_inst
   wire                                                   result_valid;
   wire [DATA_IACT_BITWIDTH*WRITEBACK_WORDS-1:0]          result_data;
   wire                                                   packer_flush;
-  reg        [                                    1:0] test_reg; 
 
-  reg fc_storage_valid_q, fc_storage_valid_q2;
 
-  reg [ 7:0] iact_channel_counter_reg;  // Registered copy of iact_channels_counter for cross-process use.
 
   // --- PSUM FSM state registers ---
   wire [CYCLE_WIDTH-1:0] fsm_psum_cycle;            // Cycle counter within the current PSUM FSM state.
-  wire [            3:0] fsm_psum_last_state;       // Previous PSUM FSM state; used for transition tracing in simulation.
   wire [            3:0] fsm_psum_current_state;    // Current PSUM FSM state (one of PSUM_IDLE … SEND_PSUM_TO_IACT).
   //assign debug_fsm_psum_state = fsm_psum_current_state; // Expose PSUM state on debug port.
 
   wire        psum_transmitted;           // Handshake flag: 1 once psum_ready_o from OpenEye_Parallel confirms receipt.
-  wire        start_new_cycle;            // Single-cycle pulse: triggers a new compute iteration (transitions PSUM_IDLE→WAIT_TO_SEND_READY_SIGNAL).
 
   // --- PSUM FSM cluster sweep pointers ---
-  reg [(CLUSTER_COLUMNS == 1 ? 1 : $clog2(CLUSTER_COLUMNS))-1:0] fsm_x_cl_psum;    // Column-cluster index during result sweep.
-  reg [(CLUSTER_COLUMNS == 1 ? 1 : $clog2(CLUSTER_COLUMNS))-1:0] fsm_x_cl_psum_q1;  // 1-cycle delayed fsm_y_cl_psum (pipeline alignment).
-  reg [(CLUSTER_COLUMNS == 1 ? 1 : $clog2(CLUSTER_COLUMNS))-1:0] fsm_x_cl_psum_q2;  // 1-cycle delayed fsm_y_cl_psum (pipeline alignment).
-  reg [(CLUSTER_COLUMNS == 1 ? 1 : $clog2(CLUSTER_COLUMNS))-1:0] fsm_x_cl_psum_q3;  // 1-cycle delayed fsm_y_cl_psum (pipeline alignment).
-  reg [$clog2(CLUSTER_ROWS+1)-1:0]    fsm_y_cl_psum_offset;
-  reg [$clog2(CLUSTER_ROWS+1)-1:0]    fsm_y_cl_psum;    // Row-cluster index during result sweep.
-  reg [$clog2(CLUSTER_ROWS+1)-1:0]    fsm_y_cl_psum_q1; // 1-cycle delayed fsm_y_cl_psum (pipeline alignment).
-  reg [$clog2(CLUSTER_ROWS+1)-1:0]    fsm_y_cl_psum_q2; // 2-cycle delayed fsm_y_cl_psum.
-  reg [$clog2(CLUSTER_ROWS+1)-1:0]    fsm_y_cl_psum_q3; // 3-cycle delayed fsm_y_cl_psum.
 
   // ---Concat Wires and regs ---
   wire [16-1:0]concat_limit;
@@ -1408,7 +1228,6 @@ end
   // are held here for packing into the iact buffer.
   wire [7:0] quantized_value_reg [TRANS_WORDS-1:0]; // Quantized output bytes [0..7]; one per parallel filter.
 
-  wire [7:0] current_filter; // Index of the filter group currently being quantized/output [0..filters-1].
   wire[24-1:0]psum_output_words; // Amoutn of Output words for streaming
 
   // --- Wires from iact_stream_constructor instances to OpenEye_Parallel ---
@@ -1421,8 +1240,6 @@ end
     // Position of the next value in a pair of activations at the end of a row
     wire [1:0] row_end_position = fully_connected_layer ? 2'd1 + {1'b0, psum_to_iact_offset}
                                                         : iact_size_x[1:0] + {1'b0, psum_to_iact_offset};
-    wire [31:0] upper_limit_4_channels = (({20'b0, iact_size_x} + 1) / 2) % IACT_RAM_CELLS;
-    wire [31:0] upper_limit_default    = (({20'b0, iact_size_x} + 1) / 8) % IACT_RAM_CELLS;
     wire unsigned [11:0] x_bound;
     wire unsigned [11:0] y_bound;
     assign x_bound = STRIDE_ENABLED == 1? iact_x_add_up + {8'b0, padding_x} - {9'b0, stride_x} : iact_x_add_up + {8'b0, padding_x} - 1;
@@ -1460,13 +1277,12 @@ end
   //    needed_cycles, filters ...).
   //    Transitions to GET_IACT.
   //
-  //  GET_IACT  (select_ram_counter walks 0..IACT_RAM_CELLS-1)
+  //  GET_IACT  (current_buffer walks 0..IACT_RAM_CELLS-1)
   //    Writes raw iact pixel words from the DMA bus directly into the
-  //    inactive half of the double-buffered iact RAM (controlled by
-  //    buffer_select XOR choose_iact_buffer).
+  //    iact buffer selected by choose_iact_buffer.
   //    iact_buffer_en_w asserted each cycle; address and data taken
   //    from the DMA word.
-  //    Transitions to GET_WGHT when select_ram_counter wraps.
+  //    Transitions to GET_WGHT after the last iact word.
   //
   //  GET_WGHT  (wght_buffer_wr_addr walks 0..wghts_per_pe)
   //    Writes weight words from the DMA bus into wght_buffer_.
@@ -1484,14 +1300,11 @@ end
   //
   //  START_CONVERTER
   //    Polls converters_ready (AND-tree of all iact_converter_ready_w).
-  //    Toggles buffer_select (swaps ping/pong) and computes sliding-window
-  //    address limits (buffer_addr_upper/lower_limit) once ready.
   //    Transitions to CONVERT_IACT when all converters are idle.
   //
   //  CONVERT_IACT
   //    Drives iact_stream_constructors through the full iact encoding pass:
-  //      - Updates iact_channels_counter and iact_converter_buffer_addr_cycles.
-  //      - Manages the sliding address window (overhang, limit_increase_reg).
+  //      - Updates iact_converter_cycles and iact_channels_counter.
   //    Transitions to WAIT_CYCLE when the full set of addresses is consumed.
   //
   //  WAIT_CYCLE  (16-cycle drain)
@@ -1509,13 +1322,11 @@ end
   //  RECEIVE_PSUMS_TO_IACT
   //    Reads quantized results from quantized_value_reg (written by PSUM FSM)
   //    and packs them back into the iact double-buffer for the next layer.
-  //    Manages select_ram_counter and byte-packing within 64-bit words.
   //    Transitions back to GET_PARAMETERS (or loops for multi-pass layers).
   //
   // reset_cycle: a flag set by any state when a layer-internal iteration
   //   needs to restart (e.g. multi-pass weight reuse); clears most counters.
   // -----------------------------------------------------------------------
-  integer cr, cc, g;
   always @(posedge clk_i, negedge rst_n) begin
     if (!rst_n) begin
       status_reg_enable_reg              <= 0;
@@ -1524,16 +1335,6 @@ end
       fsm_cycle                          <= 0;
       fsm_last_state                     <= IDLE;
       fsm_current_state                  <= GET_PARAMETERS;
-      fsm_x_cl                           <= 0;
-      fsm_y_cl                           <= 0;
-      fsm_iact_r                         <= 0;
-      fsm_wght_r                         <= 0;
-      buffer_select                      <= 0;
-      fifo_data_i                        <= 0;
-      fifo_read_i                        <= 0;
-      fifo_write_i                       <= 0;
-      bano_cluster_mode_reg              <= 0;
-      af_cluster_mode_reg                <= 0;
       compute_mask_reg                   <= 0;
       ready_dma_o                        <= 0;
       iact_buffer_data_w                 <= 0;
@@ -1541,19 +1342,10 @@ end
       wght_buffer_en_w                   <= 0;
       wght_buffer_data_w                 <= 0;
       // iact converter
-      iact_ready                         <= 0;
-      buffer_addr_upper_limit            <= 0;
-      limit_increase_reg                 <= 0;
-      overhang_counter                   <= 0;
-      overhang                           <= 0;
-      overhang_delay                     <= 0;
-      buffer_addr_lower_limit            <= 0;
       current_buffer                     <= 0;
       iact_channels_counter              <= 0;
       reset_cycle                        <= 0;
-      select_ram_counter                 <= 0;
       iact_converter_cycles              <= 0;
-      iact_converter_buffer_addr_cycles  <= 0;
       send_data_reg                      <= 0;
       write_dma_en                       <= 0;
       dma_data_i                         <= 0;
@@ -1569,7 +1361,6 @@ end
       end
       iact_buffer_data_w           <= 0;
       choose_iact_buffer           <= 0;
-      choose_iact_buffer_storage   <= 0;
       converters_ready              = 0;
       iact_converter_enc_enable    <= 0;
       iact_converter_params_enable <= 0;
@@ -1587,17 +1378,10 @@ end
       current_pos_in_iact_glb      <= 0;
       iact_input_window            <= 0;
       iact_input_window_q          <= 0;
-      iact_input_window_q2         <= 0;
-      fc_storage_valid_q           <= 0;
-      fc_storage_valid_q2          <= 0;
       iact_channel_sending_cycle  <= 0;
-      test_reg                     <= 0;
       psum_to_iact_offset          <= 0;
       psum_to_iact_offset_q        <= 0;
     end else begin
-      iact_input_window_q2 <= iact_input_window_q[15:0];
-      fc_storage_valid_q <= 0;
-      fc_storage_valid_q2 <= fc_storage_valid_q;
       case (fsm_current_state)
 
         // -------------------------------------------------------------------
@@ -1613,9 +1397,6 @@ end
           if (enable_dma_i_reg) begin
             fsm_last_state    <= IDLE;
             fsm_current_state <= GET_PARAMETERS;
-            fifo_data_i       <= 0;
-            fifo_read_i       <= 0;
-            fifo_write_i      <= 0;
           end
         end
 
@@ -1637,15 +1418,9 @@ end
         //   (FC layers also zero padding here.)
         // -------------------------------------------------------------------
         GET_PARAMETERS: begin
-          fifo_data_i                  <= 0;
-          fifo_read_i                  <= 0;
-          fifo_write_i                 <= 0;
           status_reg_enable_reg        <= 1;
           ready_dma_o                  <= 1;
           reset_cycle                  <= 1;
-          buffer_addr_lower_limit      <= 0;
-          buffer_addr_upper_limit      <= 0;
-          limit_increase_reg           <= 0;
           iact_to_psum_trans_counter   <= 0;
           iact_to_psum_x_pos_counter   <= 0;
           iact_to_psum_storage_counter <= 0;
@@ -1717,9 +1492,6 @@ end
         //
         // On entry each cycle:
         // - Asserts ready_dma_o and new_stream.
-        // - Latches iact_size_c = iact_channels_per_pe * iact_channel_max_cycles
-        //   (FC: multiplied by NUM_GLB_WGHT for full row sweep).
-        // - Latches psum_x_with_add_up = psum_size_x + add_up.
         //
         // While enable_dma_i_reg: counts fsm_cycle over the expected router
         // word count (FSM_CEIL_IACT_RTR_CCLS + WGHT + PSUM - 1).
@@ -1764,8 +1536,7 @@ end
         //   * Updates iact_buffer_addr_reg for the previous cell pointer
         //   * Advances current_buffer_addr: the address within the RAM
         //     cell (rows increase by 1 per full IACT_RAM_CELLS-wide word cycle).
-        // - Exit condition: fsm_cycle reaches
-        //   ceil(iact_size_x * iact_size_y * iact_size_c / IACT_WORDS_IN_RAM) - 1.
+        // - Exit condition: fsm_cycle reaches trans_cycles_iact - 1.
         //   Resets fsm_cycle and transitions to GET_WGHT.
         // - When !enable_dma_i_reg: de-asserts all write enables.
         // -------------------------------------------------------------------
@@ -1809,26 +1580,14 @@ end
 
         // -------------------------------------------------------------------
         // GET_WGHT
-        // Streams weight data from the host into wght_buffer and
-        // computes two key timing parameters used by the converter later.
+        // Streams weight data from the host into wght_buffer.
         //
         // On each enable_dma_i_reg pulse:
-        // - Computes iact_converter_max_cycles:
-        //     normal: iact_size_y + kernel_size - 1 (rows the converter must scan).
-        //     1-channel: half of the above (two rows packed per word).
-        //     FC: fixed at 2.
-        //   / MAX_CHANNELS_IACT_GLB (minimum cycles the converter holds each buffer line).
-        // - Unpacks two weight words from the 64-bit DMA word:
-        //     bits [TRANS_BITWIDTH_WGHT-1:0] -> row fsm_y_cl, GLB fsm_wght_r.
-        //     bits [2*TRANS_BITWIDTH_WGHT-1:TRANS_BITWIDTH_WGHT] -> mirrored row
-        //     (second half of the cluster, offset by CLUSTER_ROWS).
-        // - Advances fsm_wght_r; when it wraps at NUM_GLB_WGHT, advances fsm_y_cl.
-        // - When fsm_y_cl wraps at CLUSTER_ROWS (one full weight word assembled):
+        // - Collects the DMA words in wght_buffer_data_w.
+        // - When one full weight word is assembled:
         //   * Asserts wght_buffer_en_w, advances wght_buffer_wr_addr.
-        //   * Recomputes wghts_per_pe (total weight depth).
         //   * Exit: when fsm_cycle reaches the last expected weight word,
-        //     resets fsm_cycle, wghts_per_pe to final value, and transitions
-        //     to GET_BIAS (or GET_QUANTIZE if skipPsum is set).
+        //     resets fsm_cycle and transitions to GET_BIAS (or GET_QUANTIZE if skipPsum is set).
         // -------------------------------------------------------------------
         GET_WGHT: begin
           status_reg_enable_reg <= 0;
@@ -1866,33 +1625,15 @@ end
 
         // -------------------------------------------------------------------
         // GET_BIAS
-        // Transitions immediately to GET_QUANTIZE (no DMA words consumed
-        // here) while computing the iact sliding-window address parameters
-        // from the layer geometry.
-        //
-        // Triggered when psum_cnt != 0 (bias was already written to
-        // psum_buffer by the PSUM FSM PSUM_IDLE handler during the
-        // previous GET_BIAS phase; this state just computes addresses):
-        // - Resets wght_buffer_wr_addr to 0.
-        // - Computes limit_increase_reg: how many RAM cells the upper
-        //   address limit advances per iact converter row.
-        //     normal: (iact_size_x * iact_channels_per_pe) / (MAX_CHANNELS_IACT_GLB*4).
-        //     1-channel: uses iact_size_x*2 (two rows packed together).
-        //     FC: uses NUM_GLB_WGHT * iact_channels_per_pe / 8.
-        // - Computes overhang_discrepancy: the remainder bytes that cause
-        //   a fractional extra cell every overhang_counter cycles.
-        // - Clears overhang, overhang_delay, fsm_cycle.
+        // Waits while the PSUM FSM (PSUM_IDLE) writes the bias words of the host
+        // into the psum buffer. After trans_cycles_psum words:
+        // - Resets wght_buffer_wr_addr and fsm_cycle.
         // - Transitions to GET_QUANTIZE.
-        // Note: when psum_cnt == 0, the PSUM FSM has not yet run; the
-        // GET_BIAS->GET_QUANTIZE transition still fires since the state
-        // is entered only after psum_cnt is set.
         // -------------------------------------------------------------------
         GET_BIAS: begin
           status_reg_enable_reg <= 0;
           ready_dma_o           <= 1;
           wght_buffer_en_w      <= 0;
-          overhang              <= 0;
-          overhang_delay        <= 0;
           if (fsm_psum_cycle == {{(32-TRANS_PSUM_WIDTH){1'b0}}, trans_cycles_psum} - 1) begin
             fsm_last_state         <= GET_BIAS;
             fsm_current_state      <= GET_QUANTIZE;
@@ -1906,8 +1647,6 @@ end
         // Receives 16 DMA words containing per-filter quantization scale
         // factors (mantissa + exponent) for up to 32 output filters.
         //
-        // - Initialises overhang_counter = overhang_discrepancy (fractional
-        //   cell accumulator seeded from GET_BIAS computation).
         // - Asserts ready_dma_o; clears wght_buffer_en_w.
         // - On each enable_dma_i_reg pulse:
         //   * Increments fsm_cycle.
@@ -1921,8 +1660,6 @@ end
         // -------------------------------------------------------------------
         GET_QUANTIZE: begin
           choose_iact_buffer         <= choose_iact_buffer_input;
-          choose_iact_buffer_storage <= choose_iact_buffer_input;
-          overhang_counter   <= overhang_discrepancy;
           ready_dma_o        <= 1;
           wght_buffer_en_w   <= 0;
           // GET_BIAS and GET_WGHT do this too, but may be skipped.
@@ -1940,7 +1677,6 @@ end
             fsm_cycle             <= 0;
             fsm_last_state        <= GET_QUANTIZE;
             fsm_current_state     <= START_CONVERTER;
-            buffer_addr_upper_limit <= initial_upper_limit;
           end
         end
         
@@ -1953,7 +1689,6 @@ end
         // - Recomputes converters_ready = AND of all ready flags.
         // - When all ready:
         //   * Transitions to CONVERT_IACT.
-        //   * Resets select_ram_counter to 0.
         //   * Enables all buffers read lines (iact_buffer_en_r all 1).
         //   * Resets all buffer address pointers to 0.
         //
@@ -1978,7 +1713,7 @@ end
             fsm_cycle <= fsm_cycle;
             if (converters_ready == 1) begin
               fsm_cycle                   <= 0;
-              iact_input_window           <= {{(8*DATA_IACT_BITWIDTH*NUM_GLB_IACT-64){1'b0}}, iact_buffer_data_r[0+:2*8*4]};
+              iact_input_window           <= iact_buffer_data_r[0+:2*8*4];
               iact_channel_sending_cycle <= 0;
               iact_converter_enc_enable   <= 1;
               current_x                   <= -{8'b0, padding_x};
@@ -1987,7 +1722,6 @@ end
               relative_pos                <= 0;
               iact_input_window_q         <= 0;
               fsm_current_state           <= CONVERT_IACT;
-              select_ram_counter          <= 0;
               concat_cnt                  <= 1;
               iact_buffer_addr_reg[0]     <= iact_buffer_addr_reg[0] + 1;
             end
@@ -2000,13 +1734,10 @@ end
         // encoding pass over all input rows and channel batches.
         //
         // Counter hierarchy (innermost to outermost):
-        //   iact_converter_buffer_addr_cycles [0..max_cycles-1]
-        //     -> per address-window step (how many cycles each RAM row is held)
         //   iact_converter_cycles [0..iact_converter_max_cycles-1]
         //     -> one spatial row of the input feature map
         //   iact_channels_counter [0..iact_channel_max_cycles-1]
         //     -> one channel batch
-        //        //
         //
         // Exit: when iact_channels_counter wraps at iact_channel_max_cycles,
         //   clears all counters, and goes to WAIT_CYCLE.
@@ -2031,7 +1762,6 @@ end
               end 
               iact_input_window_q <= 0;
               // Include zero padding so every FC bank receives a complete tile.
-              fc_storage_valid_q <= fully_connected_layer & (current_x < iact_size_c);
               // iact_size_x arrives halved for FC layers (dense_mapper sends
               // ceil(iact_size_x/2), a word count) while current_x counts
               // activations, so the sweep stopped at half the input. fc_size_reg
@@ -2040,11 +1770,10 @@ end
                   ({8'b0, current_x} < (fully_connected_layer ? fc_size_reg : {8'b0, iact_size_x})) &
                   (current_y < {1'b0, iact_size_y})) begin
                 iact_input_window       <= iact_input_window >> 16;
-                iact_input_window_q     <= {{(2*DATA_IACT_BITWIDTH*NUM_GLB_IACT-16){1'b0}}, iact_input_window[15:0]};
+                iact_input_window_q     <= iact_input_window[2*DATA_IACT_BITWIDTH-1:0];
                 if (!fully_connected_layer && (iact_channels_per_pe == 1)) begin
                   iact_input_window <= iact_input_window >> DATA_IACT_BITWIDTH;
-                  iact_input_window_q <= {{(2*DATA_IACT_BITWIDTH*NUM_GLB_IACT-DATA_IACT_BITWIDTH){1'b0}},
-                                          iact_input_window[DATA_IACT_BITWIDTH-1:0]};
+                  iact_input_window_q <= {{DATA_IACT_BITWIDTH{1'b0}}, iact_input_window[DATA_IACT_BITWIDTH-1:0]};
                 end
                 if (fully_connected_layer & ({8'b0, current_x} + 1 >= fc_size_reg))
                   iact_input_window_q[15:8] <= 0;
@@ -2057,7 +1786,7 @@ end
                   if (current_pos_in_iact_glb == IACT_RAM_CELLS - 1) begin
                     current_pos_in_iact_glb  <= 0;
                   end
-                  iact_input_window        <= {{(8*DATA_IACT_BITWIDTH*NUM_GLB_IACT-64){1'b0}}, iact_buffer_data_r[current_pos_in_iact_glb*2*8*4+:2*8*4]};
+                  iact_input_window        <= iact_buffer_data_r[current_pos_in_iact_glb*2*8*4+:2*8*4];
                   for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
                     if ({{(32-$clog2(2*IACT_RAM_CELLS)){1'b0}}, current_pos_in_iact_glb} == a) begin
                       iact_buffer_addr_reg[a] <= iact_buffer_addr_reg[a] + 1;
@@ -2098,7 +1827,7 @@ end
         // converter's internal pipeline flush before any computation starts.
         //
         // - Clears iact_buffer_data_w.
-        // - Deasserts iact_ready and iact_converter_enc_enable.
+        // - Deasserts iact_converter_enc_enable.
         // - Counts fsm_cycle; at cycle 16:
         //   * Clears fsm_cycle and iact_converter_cycles.
         //   * Resets buffer pointers (current_buffer/n_1/addr, all addr_reg).
@@ -2107,14 +1836,11 @@ end
         //   * Routing decision based on send_data_out from dma_storage:
         //       send_data_out = 1  -> WAIT_FOR_RESULTS (results go to host).
         //       send_data_out = 0  -> RECEIVE_PSUMS_TO_IACT (results loop back).
-        //         Also initialises select_ram_counter,
-        //         buffer address window parameters, and
-        //         clears all buffer data write registers.
+        //         Also clears all buffer data write registers.
         // -------------------------------------------------------------------
         WAIT_CYCLE: begin
           iact_buffer_data_w        <= 0;
           fsm_cycle                 <= fsm_cycle + 1;
-          iact_ready                <= 0;
           iact_converter_enc_enable <= 0;
           if (fsm_cycle == (8 * 4 * 2)) begin
             fsm_cycle                <= 0;
@@ -2127,14 +1853,6 @@ end
               iact_to_psum_start_shifting   <= 0;
               iact_to_psum_start_shifting_q <= 0;
               psum_to_iact_offset           <= 0;
-              select_ram_offset             <= 0;
-              select_ram_counter            <= 0;
-              if (iact_channels_per_pe_next_layer == 4) begin
-                buffer_addr_upper_limit <= upper_limit_4_channels[7:0];
-              end else begin
-                buffer_addr_upper_limit <= upper_limit_default[7:0];
-              end
-              buffer_addr_lower_limit <= 0;
 
               iact_buffer_data_w <= 0;
             end
@@ -2294,7 +2012,6 @@ end
               iact_buffer_data_w[(((8/WRITEBACK_WORDS)*IACT_RAM_CELLS)-1-b)*(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)+:(DATA_IACT_BITWIDTH*WRITEBACK_WORDS)];
             end
             if (iact_to_psum_storage_counter == 0) begin            
-              select_ram_counter          <= 0;
               fsm_cycle                   <= 0;
               fsm_current_state           <= GET_PARAMETERS;
               fsm_last_state              <= RECEIVE_PSUMS_TO_IACT;
@@ -2345,7 +2062,6 @@ end
       endcase
     end
   end
-  reg [7:0] storage_cycles;     
   wire [ (8*QUANT_AMOUNT)-1:0] quant_offset_flat;
   wire [ (7*QUANT_AMOUNT)-1:0] quant_exp_flat;
   wire [(25*QUANT_AMOUNT)-1:0] quant_mant_flat;
@@ -2414,14 +2130,10 @@ end
       .DMA_BITWIDTH                  (DMA_BITWIDTH),
       .ROUTER_MODES_PSUM             (ROUTER_MODES_PSUM),
       .QUANT_AMOUNT                  (QUANT_AMOUNT),
-      .DATA_PSUM_BITWIDTH            (DATA_PSUM_BITWIDTH),
-      .PSUM_PER_PE                   (PSUM_PER_PE),
-      .PSUM_CYCLES_ONE_WORD_ALL_CELLS(PSUM_CYCLES_ONE_WORD_ALL_CELLS),
       .PSUM_OUTPUT_WORDS             (PSUM_OUTPUT_WORDS),
       .LOOP_LIMIT_SIZE               (LIMIT_SIZE_PSUM),
       .TRANS_PSUM_WIDTH              (TRANS_PSUM_WIDTH),
-      .CYCLE_WIDTH                   (CYCLE_WIDTH),
-      .CHANNEL_CYCLE_WIDTH           (CHANNEL_CYCLE_WIDTH)
+      .CYCLE_WIDTH                   (CYCLE_WIDTH)
   ) psum_pipeline_inst (
       .clk_i(clk_i),
       .rst_n(rst_n),
@@ -2437,22 +2149,12 @@ end
       .compute_reg(compute_reg),
       .status_reg_enable_reg(status_reg_enable_reg),
       .fsm_current_state(fsm_current_state),
-      .psum_size_x(psum_size_x),
-      .psum_size_y(psum_size_y),
-      .iact_x_line_repetitions(iact_x_line_repetitions),
-      .kernels_per_calc(kernels_per_calc),
       .needed_wght_cycles(needed_wght_cycles),
       .needed_y_cls_reg(needed_y_cls_reg),
       .needed_psum_storage_cycles_reg(needed_psum_storage_cycles_reg),
-      .iact_channels_per_pe_next_layer(iact_channels_per_pe_next_layer),
       .filters(filters),
-      .psum_x_with_add_up(iact_x_add_up),
-      .psum_x_all_cluster(psum_x_all_cluster),
-      .iteration_for_kernels(iteration_for_kernels),
       .needed_cycles(needed_cycles),
       .trans_cycles_psum(trans_cycles_psum),
-      .iact_size_y(iact_size_y),
-      .iact_size_x(iact_size_x),
       .fully_connected_layer(fully_connected_layer),
       .store_in_psum(store_in_psum),
       .psum_addr_start(psum_addr_start),
@@ -2472,20 +2174,15 @@ end
       .psum_buffer_addr(psum_buffer_addr),
       .psum_buffer_data_w(psum_buffer_data_w),
       .psum_buffer_data_r(psum_buffer_data_r),
-      .psum_data_i_reg(psum_data_i_reg),
       .psum_enable_i_reg(psum_enable_i_reg),
       .psum_ready_i_reg(psum_ready_i_reg),
       .quantized_value_flat(quantized_value_flat),
       .data_dma_o(data_dma_o),
       .enable_dma_o(enable_dma_o),
       .last_data_o(last_data_o),
-      .fsm_psum_last_state(fsm_psum_last_state),
       .fsm_psum_current_state(fsm_psum_current_state),
       .fsm_psum_cycle(fsm_psum_cycle),
       .psum_transmitted(psum_transmitted),
-      .start_new_cycle(start_new_cycle),
-      .psum_cnt(psum_cnt),
-      .current_filter(current_filter),
       .output_words(psum_output_words),
       .psum_cluster_limit_0(psum_pagu_cs_limit_0),
       .psum_cluster_limit_1(psum_pagu_cs_limit_1),
@@ -2610,12 +2307,10 @@ end
     //   iact_enable_w - valid flags from the converter (NUM_GLB_IACT bits).
     //
     // Key parameters forwarded:
-    //   params                  - 36-bit spatial config word from Process 3.
+    //   params                  - 12-bit spatial config word from Process 3.
     //   enable_config           - one-cycle pulse: latch params.
     //   enable_store            - one-cycle pulse: commit encoded word to BUFFER_A.
     //   enable_converter        - enable encoding for this cycle.
-    //   needed_y_cls_i          - active cluster rows.
-    //   needed_iact_channel_cycles_i - channel batches per pass.
     //   iact_size_x/y_i         - feature map dimensions.
     //   fully_connected_i       - selects FC vs conv addressing mode.
     // -------------------------------------------------------------------
@@ -2629,24 +2324,18 @@ end
             .IS_TOPLEVEL        (0),
             .CLUSTER_COLUMNS    (CLUSTER_COLUMNS),
             .CLUSTER_ROWS       (CLUSTER_ROWS),
-            .CLUSTER_ROW_ID     (j_gen),
-            .SPARSITY_EN        (SPARSITY_EN),
             .NUM_GLB_IACT       (NUM_GLB_IACT),
             .PE_X               (NUM_GLB_PSUM),
             .PE_Y               (NUM_GLB_WGHT),
             .DATA_IACT_BITWIDTH (DATA_IACT_BITWIDTH),
-            .DATA_IACT_OVERHEAD (DATA_IACT_OVERHEAD),
-            .RAM_CELLS          (IACT_RAM_CELLS),
             .WORD_BITWIDTH      (TRANS_BITWIDTH_IACT * NUM_GLB_IACT),
             .ADDRWIDTH          (BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR),
-            .LIMIT_SIZE_IACT    (LIMIT_SIZE_IACT),
-            .CHANNEL_CYCLE_WIDTH(CHANNEL_CYCLE_WIDTH)
+            .LIMIT_SIZE_IACT    (LIMIT_SIZE_IACT)
             
         ) iact_stream_constructor (
             .clk_i                       (clk_i),
             .rst_ni                      (rst_n),
-            .storage_i                   (iact_input_window_q[15:0]),
-            .fc_storage_valid_i          (fc_storage_valid_q2),
+            .storage_i                   (iact_input_window_q),
             .reset_cycle_i               (reset_cycle),
             .params                      (iact_converter_params_reg[i_gen][j_gen]),
             .enable_config               (iact_converter_en_cfg_reg[i_gen][j_gen]),
@@ -2657,19 +2346,11 @@ end
             .iact_data_o                 (iact_data_w),
             .iact_enable_o               (iact_enable_w),
             .iact_choose_o               (iact_choose_w),
-            .needed_y_cls_i              (needed_y_cls_reg),
-            .needed_iact_channel_cycles_i(iact_channel_max_cycles),
             .iact_x_add_up               (iact_x_add_up),
             .iact_channels_per_pe_i      (iact_channels_per_pe),
-            .channel_div_trans           (channel_div_trans),
-            .x_lines_i                   (iact_x_line_repetitions),
-            .needed_wght_cycles_i        (needed_wght_cycles),
             .needed_iact_router_cycles_i (needed_iact_cycles_reg),
             .wght_size_x_i               (kernel_size_x),
-            .wght_size_y_i               (kernel_size_y),
             .stride_x_i                  (stride_x),
-            .stride_y_i                  (stride_y),
-            .y_lines_per_calc            (y_lines_per_calc),
             .fully_connected_i           (fully_connected_layer),
             .x_pos_inc                   (iact_x_pos_inc),
             .needed_iact_buffer_words_i  (iact_buffer_words_per_write),
@@ -2809,18 +2490,15 @@ end
         .trans_cycles_psum(trans_cycles_psum),
         .iact_glb_writing_cycles(iact_glb_writing_cycles),
         .iact_channels_per_pe(iact_channels_per_pe),
-        .channel_div_trans(channel_div_trans),
         .fc_size_reg(fc_size_reg),
         .iact_size_x(iact_size_x),
         .iact_size_y(iact_size_y),
-        .iact_size_c(iact_size_c),
         .iact_x_per_cluster(iact_x_per_cluster),
         .iact_x_add_up(iact_x_add_up),
         .padding_x(padding_x),
         .padding_y(padding_y),
         .psum_size_x(psum_size_x),
         .psum_size_y(psum_size_y),
-        .psum_x_all_cluster(psum_x_all_cluster),
         .kernels_per_calc(kernels_per_calc),
         .y_lines_per_calc(y_lines_per_calc),
         .store_in_psum(store_in_psum),
@@ -2828,7 +2506,6 @@ end
         .fully_connected_layer(fully_connected_layer),
         .choose_iact_buffer_output(choose_iact_buffer_output),
         .choose_iact_buffer_input(choose_iact_buffer_input),
-        .iact_channels_per_pe_next_layer(iact_channels_per_pe_next_layer),
         .needed_psum_storage_cycles_reg(needed_psum_storage_cycles_reg),
         .iact_channel_max_cycles(iact_channel_max_cycles),
         .input_activations(input_activations),
@@ -2841,8 +2518,6 @@ end
         .send_data_out(send_data_out),
         .iact_x_line_repetitions_reg(iact_x_line_repetitions),
         .start_param_array(start_param_array),
-        .initial_upper_limit(initial_upper_limit),
-        .iteration_for_kernels(iteration_for_kernels),
         .fsm_psum_limit(fsm_psum_limit),
         .cluster_per_conv_cycle(cluster_per_conv_cycle),
         .iact_converter_max_cycles(iact_converter_max_cycles),
@@ -2850,7 +2525,6 @@ end
         .iact_buffer_words_per_write(iact_buffer_words_per_write),
         .iact_words_per_compute(iact_words_per_compute),
         .pooling_mode(pooling_mode),
-        .overhang_discrepancy(overhang_discrepancy),
         .psum_output_words(psum_output_words),
         .gemm_mode(gemm_mode),
         .iact_read_limit_0(iact_read_limit_0),
@@ -2914,7 +2588,6 @@ end
         .ROUTER_MODES_PSUM(ROUTER_MODES_PSUM),
         .FSM_CEIL_IACT_RTR_CCLS(FSM_CEIL_IACT_RTR_CCLS),
         .FSM_CEIL_WGHT_RTR_CCLS(FSM_CEIL_WGHT_RTR_CCLS),
-        .FSM_CEIL_PSUM_RTR_CCLS(FSM_CEIL_PSUM_RTR_CCLS),
         .FSM_PSUM_RTR_CCLS_C   (FSM_PSUM_RTR_CCLS_C)
     ) router_configurator_inst (
         .clk_i                        (clk_i),

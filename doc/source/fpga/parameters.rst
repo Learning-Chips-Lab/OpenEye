@@ -113,7 +113,7 @@ Memory Sizing Parameters
    * - ``PSUM_MEM_ADDR_WORDS``
      - ``768``
      - PSUM GLB depth (words)
-   * - ``RAM_CELLS``
+   * - ``IACT_RAM_CELLS``
      - ``32``
      - Number of iact double-buffer SRAM cells
    * - ``RAM_CELLS_WORD_BITWIDTH``
@@ -145,12 +145,6 @@ Router Configuration Parameters
    * - ``ROUTER_MODES_PSUM``
      - ``3``
      - Bits per psum router entry
-   * - ``BANO_MODES``
-     - ``2``
-     - Batch-normalization mode count
-   * - ``AF_MODES``
-     - ``4``
-     - Activation-function mode count
 
 Derived / Computed Parameters
 ------------------------------
@@ -162,15 +156,9 @@ Derived / Computed Parameters
    * - Parameter
      - Formula
      - Description
-   * - ``IACT_WORDS_IN_RAM``
-     - ``RAM_CELLS_WORD_BITWIDTH / DATA_IACT_BITWIDTH`` = 8
-     - INT8 pixels per 64-bit RAM word
    * - ``MAX_CHANNELS_IACT_GLB``
      - 2
      - Iact conversion processes 2 words per cycle
-   * - ``PSUM_TO_IACT_CYCLES``
-     - 2 if ``CLUSTER_COLUMNS×NUM_GLB_PSUM == 4``, else 1
-     - Cycles needed per spatial position for psum→iact routing
    * - ``FSM_CEIL_IACT_RTR_CCLS``
      - ``⌈(CLUSTERS×NUM_GLB_IACT) / (DMA_BITWIDTH/ROUTER_MODES_IACT)⌉``
      - DMA words needed for iact router config
@@ -180,6 +168,3 @@ Derived / Computed Parameters
    * - ``FSM_CEIL_PSUM_RTR_CCLS``
      - ``⌈(CLUSTERS×NUM_GLB_PSUM) / (DMA_BITWIDTH/ROUTER_MODES_PSUM)⌉``
      - DMA words needed for psum router config
-   * - ``EXTENDEDBITS``
-     - ``48 - NUM_GLB_WGHT``
-     - Zero-pad width when building ``flat_help_var_send`` mask

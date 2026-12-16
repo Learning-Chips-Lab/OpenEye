@@ -31,7 +31,7 @@ State Diagram (simplified)
      │                                            │
      ▼ (!skipPsum)                                │
    GET_BIAS                                       │
-     │ (psum_cnt != 0)                            │
+     │ (all bias words received)                  │
      ▼                                            │
    GET_QUANTIZE ◄──────────────────────────────────
      │ (16 quantize words received)
@@ -106,8 +106,7 @@ word:
 - Write ``data_dma_i_reg`` into ``buffer_SP_data_w_reg[current_buffer_n]``
 - Strobe ``buffer_SP_en_w_reg[current_buffer_n]``
 - Advance ``current_buffer_addr`` (shared across all cells since they step in lock-step)
-- **Exit:** When ``fsm_cycle == (iact_size_x × iact_size_y × iact_channels /
-  IACT_WORDS_IN_RAM) - 1`` → ``GET_WGHT``
+- **Exit:** When ``fsm_cycle == trans_cycles_iact - 1`` → ``GET_WGHT``
 
 GET_WGHT (4)
 ~~~~~~~~~~~~
@@ -118,10 +117,7 @@ Loads weight data into ``wght_buffer_SP``. The DMA provides pairs of 24-bit weig
 - Set ``iact_converter_max_cycles``: ``iact_size_y + kernel_size - 1`` (or ``/2`` for
   single-channel, ``2`` for FC)
 - Set ``min_standing_cycles``
-- Assemble ``wght_buffer_SP_data_w``: lower 24 bits go to ``[fsm_y_cl][fsm_wght_r]``,
-  upper 24 bits to ``[fsm_y_cl + CLUSTER_ROWS][fsm_wght_r]``
-- Increment ``fsm_wght_r``; when all weight GLBs done, increment ``fsm_y_cl`` and write
-  one RAM word
+- Collect the DMA words in ``wght_buffer_data_w``; write one RAM word when it is complete
 - Compute ``wght_cnt`` = (wght_cycles × input_activations × ⌈filters/PARALLEL_MACS⌉) − 1
 - **Exit:** When all weight words written → ``GET_BIAS`` (or ``GET_QUANTIZE`` if
   ``skipPsum_reg``)
@@ -135,9 +131,7 @@ Loads initial bias values into ``psum_buffer_SP``. Actions per enabled DMA word:
   buffer entry
 - Step through ``fsm_psum_r``, ``fsm_y_cl_psum``, ``fsm_x_cl_psum``
 - Strobe ``psum_buffer_SP_en_w``
-- When all clusters done: check if complete, set ``psum_cnt``
-- **Exit:** When complete → ``GET_QUANTIZE``; also compute ``limit_increase_reg`` and
-  ``overhang_discrepancy`` for subsequent iact packing
+- **Exit:** After ``trans_cycles_psum`` words → ``GET_QUANTIZE``
 
 GET_QUANTIZE (6)
 ~~~~~~~~~~~~~~~~
@@ -173,13 +167,8 @@ CONVERT_IACT (9)
 Drives the iact stream constructors through all y-line cycles, coordinate updates, and
 channel batches. Each cycle:
 
-- Increments ``iact_converter_buffer_addr_cycles``; wraps at
-  ``iact_converter_buffer_addr_max_cycles``
-- When the buffer-address sub-cycle wraps: increments ``iact_converter_cycles``
-  (y-line counter)
+- Increments ``iact_converter_cycles`` (y-line counter)
 - When y-line counter wraps: increments ``iact_channels_counter``
-- Manages the ``buffer_SP_addr_reg`` sliding window: each time a new row is needed, the
-  active RAM cell range shifts forward by ``limit_increase_reg`` (+ overhang correction)
 - On ``iact_buffer_next_addr`` event: triggers ``iact_converter_enc_enable`` and
   ``iact_converter_params_enable``
 - **Exit:** When all channel batches done → ``WAIT_CYCLE``
@@ -207,13 +196,8 @@ RECEIVE_PSUMS_TO_IACT (12)
 Used when ``send_data_out == 0``: the computed psums are quantized and written back into
 the iact double-buffer to serve as activations for the next layer. The PSUM FSM sub-state
 ``SEND_PSUM_TO_IACT`` drives the quantization; this state assembles the resulting bytes
-into ``buffer_SP_data_w_reg``. Three channel-count paths:
+into ``buffer_SP_data_w_reg``.
 
-- ``iact_channels_per_pe_next_layer == 4``: complex interleaved packing with overhang
-  handling
-- ``iact_channels_per_pe_next_layer == 2``: simpler 2-channel packing
-- ``iact_channels_per_pe_next_layer == 1``: one channel per output pixel (FC or
-  single-channel)
 - With ``max_pooling``, ``pooling_unit`` reduces the packed bytes before they are stored or sent
 - **Exit:** When ``fsm_psum_current_state == PSUM_IDLE`` and ``pooling_unit`` is empty →
   ``GET_PARAMETERS``

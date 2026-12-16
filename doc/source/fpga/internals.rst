@@ -74,8 +74,6 @@ and remain stable during computation:
      - Keep psums for further iterations
    * - ``send_data_out``
      - Send results directly out (vs. loop back)
-   * - ``iact_channels_per_pe_next_layer[3:0]``
-     - Channel count for next layer
    * - ``needed_psum_storage_cycles_reg[7:0]``
      - PSUM buffer passes
    * - ``fc_size_reg[11:0]``
@@ -106,12 +104,6 @@ Hyperparameter Registers (set by main FSM)
    * - ``padding_reg[3:0]``
      - reg
      - Zero-padding size = ``(kernel_size-1)/2``
-   * - ``bano_cluster_mode_reg``
-     - reg
-     - Batch-norm mode per psum GLB
-   * - ``af_cluster_mode_reg[1:0]``
-     - reg
-     - Activation function mode
    * - ``compute_mask_reg``
      - reg
      - Bitmask of active PEs (one bit per PE per cluster)
@@ -135,18 +127,6 @@ Main FSM Counters
    * - ``fsm_cycle[31:0]``
      - reg
      - Cycle counter within the current state
-   * - ``fsm_x_cl[clog2(CLUSTER_COLUMNS)-1:0]``
-     - reg
-     - Current cluster column being processed
-   * - ``fsm_y_cl[clog2(CLUSTER_ROWS)-1:0]``
-     - reg
-     - Current cluster row being processed
-   * - ``fsm_iact_r[clog2(NUM_GLB_IACT)-1:0]``
-     - reg
-     - Current iact GLB index being loaded
-   * - ``fsm_wght_r[clog2(NUM_GLB_WGHT)-1:0]``
-     - reg
-     - Current weight GLB index being loaded
 
 Cycle Tracking Registers
 -------------------------
@@ -223,18 +203,6 @@ Iact Double-Buffer Control
    * - ``buffer_SP_addr_lower_limit[7:0]``
      - reg
      - Lower boundary of the active cell window
-   * - ``limit_increase_reg[7:0]``
-     - reg
-     - How much to advance the boundary per cycle
-   * - ``overhang[1:0]`` / ``overhang_delay``
-     - reg
-     - Extra boundary increment when accumulated fractional part ≥ 1
-   * - ``overhang_counter[3:0]``
-     - reg
-     - Fractional accumulator for overhang detection
-   * - ``overhang_discrepancy[3:0]``
-     - reg
-     - Fractional part of the number of cells per cycle
 
 Iact Converter Control
 -----------------------
@@ -246,9 +214,9 @@ Iact Converter Control
    * - Signal
      - Type
      - Description
-   * - ``iact_converter_params_reg[CC][CR][35:0]``
+   * - ``iact_converter_params_reg[CC][CR][11:0]``
      - reg
-     - Packed {row_offset, x, y, size_x, channel} config per converter
+     - Packed {row_offset, x} config per converter
    * - ``iact_converter_en_cfg_reg[CC][CR]``
      - reg
      - Pulse to latch params into converter
@@ -270,9 +238,6 @@ Iact Converter Control
    * - ``iact_converter_cycles[7:0]``
      - reg
      - Current y-position counter
-   * - ``iact_converter_buffer_addr_cycles[7:0]``
-     - reg
-     - Sub-counter for buffer address cycling
    * - ``iact_converter_params_enable``
      - reg
      - Gate signal for param FSM
@@ -305,12 +270,6 @@ Iact Converter Traversal State
    * - ``iact_converter_x[7:0]``
      - reg
      - X start coordinate for the current converter config
-   * - ``iact_converter_y[7:0]``
-     - reg
-     - Y start coordinate
-   * - ``iact_converter_c[7:0]``
-     - reg
-     - Channel start index
    * - ``fsm_row[clog2(CLUSTER_ROWS+1)-1:0]``
      - reg
      - Target cluster row for the current param write
@@ -404,9 +363,6 @@ PSUM FSM State and Counters
    * - ``fsm_psum_current_state[3:0]``
      - reg
      - Current state of the PSUM FSM
-   * - ``fsm_psum_last_state[3:0]``
-     - reg
-     - Previous PSUM FSM state
    * - ``fsm_psum_cycle[15:0]``
      - reg
      - Cycle counter within the current PSUM state
@@ -449,18 +405,9 @@ PSUM FSM State and Counters
    * - ``storage_cycles[7:0]``
      - reg
      - Counts how many iterations have been stored
-   * - ``psum_cnt[BUFFER_WIDTH-1:0]``
-     - reg
-     - Total psum words per output pass
-   * - ``start_new_cycle``
-     - reg
-     - Trigger next computation cycle
    * - ``finished_cycles_psum[19:0]``
      - reg
      - Total psum output iterations done
-   * - ``iact_channel_counter_reg[7:0]``
-     - reg
-     - Channel counter for psum router update
    * - ``last_data`` / ``last_data_reg`` / ``last_data_o``
      - reg
      - Last-data signaling chain
@@ -557,21 +504,6 @@ PSUM Send-Phase Bookkeeping
    * - ``sending_clusters[3:0]``
      - reg
      - Number of cluster GLBs active per send step
-   * - ``sending_cluster_rows[3:0]``
-     - reg
-     - Number of cluster rows active per send step
-   * - ``iteration_for_kernels_reg[3:0]``
-     - reg
-     - Iterations needed for all kernel groups
-   * - ``psum_cycle_buffer_1/2/3/4[7:0]``
-     - reg
-     - Nested loop counters: y-line, kernel, channel, output tile
-   * - ``pcb_1/2/3[11:0]``
-     - reg
-     - Base address for psum buffer when each pcb counter wraps
-   * - ``fsm_psum_row_offset[3:0]``
-     - reg
-     - Starting cluster row for psum scanning
    * - ``fsm_psum_limit[16:0]``
      - reg
      - Total fsm_psum_cycle count before ``SEND_PSUM_TO_IACT`` exits
@@ -589,21 +521,12 @@ RAM/DMA Write-Back Registers
    * - ``write_dma_en``
      - reg
      - Enable signal for ``dma_storage`` write port
-   * - ``write_dma_addr[1:0]``
-     - reg
-     - Address in ``dma_storage`` (0–3)
    * - ``dma_data_i[63:0]``
      - reg
      - Registered copy of incoming DMA word for ``dma_storage``
-   * - ``select_ram_counter[15:0]``
-     - reg
-     - Current cell index during psum→iact packing
    * - ``ram_counter_storage[15:0]``
      - reg
      - Saved reference cell for each output row
-   * - ``select_ram_offset[7:0]``
-     - reg
-     - Additional offset into cell
    * - ``ram_iact_modulo[7:0]``
      - reg
      - ``iact_size_x % 8`` for handling non-multiples of 8

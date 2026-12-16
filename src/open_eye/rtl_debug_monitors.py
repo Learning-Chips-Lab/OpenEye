@@ -193,7 +193,7 @@ async def trace_converter(ptp, dut, oep, max_lines=260):
             continue
         active = (
             "1" in txt(cv.enable_store)
-            or "1" in txt(cv.ram_wr_en_q)
+            or "1" in txt(cv.ram_wr_en)
             or "1" in txt(cv.ram_rd_en)
             or "1" in txt(cv.iact_enable_o)
             or "1" in txt(cell0.rd_en_i)
@@ -211,8 +211,8 @@ async def trace_converter(ptp, dut, oep, max_lines=260):
             hexv(cell0.data_o),
             hexv(cv.storage_i),
             txt(cv.enable_store),
-            txt(cv.ram_wr_en_q),
-            hexv(cv.ram_wr_addr_q),
+            txt(cv.ram_wr_en),
+            hexv(cv.ram_wr_addr),
             txt(cv.ram_rd_en),
             hexv(cv.ram_rd_addr),
             hexv(cv.ram_data_o),
@@ -1246,9 +1246,7 @@ async def dump_convert_iact_limits(ptp, dut, oep):
     names = (
         "iact_glb_writing_cycles",
         "iact_channel_max_cycles",
-        "iact_size_c",
         "iact_converter_max_cycles",
-        "channel_div_trans",
         "iact_x_add_up",
         "iact_size_x",
         "iact_size_y",

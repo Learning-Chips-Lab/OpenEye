@@ -61,7 +61,6 @@ module quantization_unit #(
     reg signed [SUM_WIDTH-1:0]   sum_s1;
     reg signed [MANT_WIDTH-1:0]  mant_s1;
     reg        [SHIFT_WIDTH-1:0] shift_s1;
-    reg                          valid_s1;
 
     always @(posedge clk_i or negedge rst_n) begin
         if (!rst_n) begin
@@ -80,13 +79,11 @@ module quantization_unit #(
     // ---------------------------------------------------------------
     reg signed [PROD_WIDTH-1:0]  prod_s2;
     reg        [SHIFT_WIDTH-1:0] shift_s2;
-    reg                          valid_s2;
 
     always @(posedge clk_i or negedge rst_n) begin
         if (!rst_n) begin
             prod_s2  <= {PROD_WIDTH{1'b0}};
             shift_s2 <= {SHIFT_WIDTH{1'b0}};
-            valid_s2 <= 1'b0;
         end else if (en_i) begin
             prod_s2  <= mant_s1 * sum_s1;
             shift_s2 <= shift_s1;

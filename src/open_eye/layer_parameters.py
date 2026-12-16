@@ -148,7 +148,6 @@ class LayerParameters:
         self.single_cluster_computation = 0
         self.iact_size_x = 1
         self.iact_size_y = 1
-        self.iact_size_c = 1
         self.psum_size_x = 1
         self.psum_size_y = 1
 
@@ -169,9 +168,6 @@ class LayerParameters:
         self.fully_connected = 0
         self.gemm_mode = 0
         self.store_in_psum = 0
-        self.limit_increase = 0
-        self.limit_increase_mod = 0
-        self.iteration_for_kernels = 1
         self.needed_wght_cycles = 1
         self.fsm_psum_limit = 1
         self.cluster_per_conv_cycle = 4
@@ -185,7 +181,6 @@ class LayerParameters:
         self.trans_cycles_psum = 1
         self.iact_cycles_one_word_all_ram = 1
         self.iact_repetitions_per_write = 0
-        self.overhang_discrepancy = 0
         self.psum_output_words = 1
         self.wght_cycles_one_word_all_ram = 0
         self.iact_glb_writing_cycles = 0
@@ -202,13 +197,11 @@ class LayerParameters:
         self.data_mode = 0
         self.iact_x_per_cluster = 0
         self.iact_x_add_up = 0
-        self.psum_x_all_cluster = 0
         self.y_lines_per_calculation = 1
         self.iact_x_line_repetitions = 1
         self.different_kernels_per_calculation = 1
         self.buffer_cycles_for_x_iact = 1
         self.start_param_array = 1
-        self.initial_upper_limit = 0
         self.channel_div_trans = 0
 
         # === FPGA-Specific Parameters ===
@@ -994,28 +987,6 @@ class LayerParameters:
 
         self.start_param_array = (1 << (params.Clusters_X * params.Clusters_Y * params.NUM_GLB_IACT)) - 1
 
-        if self.used_channels == 1:
-            self.limit_increase = math.floor((self.iact_size_x * 2) / (2 * 4))
-            self.initial_upper_limit = self.limit_increase
-            self.overhang_discrepancy = (self.iact_size_x * 2) % (params.MAX_CHANNELS_IACT_GLB * 4)
-        else:
-            words_per_iact_glb = params.MAX_CHANNELS_IACT_GLB * 4
-            if self.iact_x_line_repetitions == 1:
-                self.limit_increase = (self.iact_size_x * self.used_channels * self.strideX) // words_per_iact_glb
-                self.overhang_discrepancy = (self.iact_size_x * self.used_channels) % words_per_iact_glb
-                if self.limit_increase == params.IACT_RAM_CELLS:
-                    self.initial_upper_limit = 0
-                else:
-                    self.initial_upper_limit = self.limit_increase + self.strideX
-            else:
-                raw_limit = (self.iact_size_x * self.used_channels * self.strideX) / words_per_iact_glb
-                self.overhang_discrepancy = math.floor(
-                    words_per_iact_glb * ((raw_limit / self.iact_x_line_repetitions) % 1)
-                )
-                self.limit_increase = math.floor(raw_limit / self.iact_x_line_repetitions)
-                self.initial_upper_limit = self.limit_increase + self.strideX + (2 if self.overhang_discrepancy != 0 else 0)
-
-        self.iteration_for_kernels = math.ceil(self.diff_iact_layer_next_layer / self.different_kernels_per_calculation)
         wght_denom = self.used_channels if is_depthwise else self.used_psum_per_PE
         self.needed_wght_cycles = math.ceil(self.filters / (wght_denom * self.different_kernels_per_calculation))
         # The hardware always steps by full filter sets, also if the last one is only partly used.
@@ -1081,7 +1052,6 @@ class LayerParameters:
         self.psum_output_words = int(
             (self.output_cycles * self.filter_slots * params.Clusters * params.NUM_GLB_PSUM) / math.ceil(params.DMA_BITWIDTH / 32)
         )
-        self.psum_x_all_cluster = self.different_kernels_per_calculation * self.iact_x_add_up
         if is_depthwise:
             self.used_wght_per_PE = self.used_iact_per_PE
 
@@ -1516,13 +1486,9 @@ class LayerParameters:
         self.needed_refreshes_mx = [[total_dense_refreshes, 0, total_dense_refreshes]]
         self.psum_storage_cycles = self.diff_iact_layer
 
-        self.limit_increase = math.floor((params.NUM_GLB_WGHT * self.used_iact_per_PE) / 8)
-        self.initial_upper_limit = self.limit_increase + 9
-        self.iteration_for_kernels = math.ceil(self.diff_iact_layer_next_layer / self.different_kernels_per_calculation)
         self.buffer_cycles_for_x_iact = params.Clusters_Y
         self.iact_converter_max_cycles = 1
 
-        self.iact_size_c = (self.used_iact_per_PE * params.PEs_Y * params.Clusters_Y) - self.diff_iact_layer
         self.iact_buffer_words_per_write = (
             self.diff_iact_layer * math.ceil(self.used_iact_per_PE / self.cont_iact_channels_glb) * params.NUM_GLB_WGHT
         )
@@ -1536,7 +1502,6 @@ class LayerParameters:
             * 3
         )
         self.trans_cycles_psum = self.used_psum_per_PE * params.Clusters_X
-        self.overhang_discrepancy = (self.used_channels * params.NUM_GLB_WGHT) % (params.MAX_CHANNELS_IACT_GLB * 4)
         self.psum_output_words = self.output_cycles * self.used_psum_per_PE * params.Clusters_X
         self.iact_x_pos_inc = math.ceil(params.NUM_GLB_WGHT * self.used_iact_per_PE / 2) * params.Clusters_Y
         self._set_quantized_readout(params)

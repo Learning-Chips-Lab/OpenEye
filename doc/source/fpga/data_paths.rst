@@ -74,22 +74,6 @@ Partial Sum Path (OpenEye_Parallel → psum_buffer_SP → host / iact buffer)
                                ──► quantized_value_reg[0..7]
                                ──► buffer_SP_data_w_reg  (iact double-buffer write)
 
-Address Window Advancement During CONVERT_IACT
-------------------------------------------------
-
-The 32 iact RAM cells are partitioned into a sliding window that advances one "row" per
-``iact_converter_buffer_addr_cycles`` wrap:
-
-.. code-block:: text
-
-   window size = limit_increase_reg (+ overhang when fractional part accumulates ≥ 1)
-   upper_limit advances by limit_increase_reg each step
-   lower_limit advances by limit_increase_reg (+ overhang_delay) each step
-
-Cells in ``[lower_limit, upper_limit)`` (mod 32) have their address incremented. This
-allows the 32 cells to represent a circular sliding window over the 2D feature map,
-covering ``kernel_size`` rows at a time.
-
 ``start_param_array`` Computation
 -----------------------------------
 

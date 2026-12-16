@@ -167,9 +167,6 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
    * - ``store_in_psum``
      - 1
      - Keep psums internally for further accumulation
-   * - ``iact_channels_per_pe_next_layer``
-     - 4
-     - Channel count for subsequent layer (used when routing psums→iact)
    * - ``needed_psum_storage_cycles_reg``
      - 8
      - How many PSUM buffer passes before final output
@@ -241,8 +238,7 @@ Key ports:
      - Concatenated read data from all 32 iact RAM cells
    * - ``params``
      - input
-     - 36-bit configuration word: ``[35:32]`` row-offset, ``[31:24]`` x-coordinate,
-       ``[23:16]`` y-coordinate, ``[15:8]`` iact_size_x, ``[7:0]`` channel-start
+     - 12-bit configuration word: ``[11:8]`` row-offset, ``[7:0]`` x-coordinate
    * - ``enable_config``
      - input
      - Latch ``params`` into internal registers
@@ -350,6 +346,4 @@ A simple circular FIFO with configurable ``DATA_WIDTH`` and ``DEPTH``, ``wr_en``
 ``rd_en`` strobes, a ``new_stream_i`` input to reset pointers, and ``empty`` / ``full``
 status flags.
 
-In ``OpenEye_FPGA``, the FIFO wires are initialized but the FIFO instance is not explicitly
-shown in the portion of the file read; these signals (``fifo_data_i``, ``fifo_read_i``,
-``fifo_write_i``) are used for optional output buffering of DMA results.
+``OpenEye_FPGA`` does not instantiate the FIFO.

@@ -26,7 +26,7 @@ def test_fc_split_k(cluster_rows, channels, gaps, banks, pe_rows):
             python_search=[os.path.dirname(__file__)],
             sim_build=os.path.join(test_dir, '.temp',
                                    f'fc_split_k_{cluster_rows}_{channels}_{row}_{gaps}_{banks}_{pe_rows}'),
-            parameters={'CLUSTER_ROWS': cluster_rows, 'CLUSTER_ROW_ID': row,
+            parameters={'CLUSTER_ROWS': cluster_rows,
                         'NUM_GLB_IACT': banks, 'PE_Y': pe_rows,
                         'WORD_BITWIDTH': 24 * banks, 'ADDRWIDTH': 6},
             extra_env={'FC_ROWS': str(cluster_rows), 'FC_ROW': str(row),

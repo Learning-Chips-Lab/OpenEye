@@ -19,13 +19,9 @@ async def split_k_pairs(dut):
     # Two K tiles exercise the read cursor; repeated loads exercise resetting it.
     span = rows * pe_rows * channels
     for name in ('reset_cycle_i', 'params', 'enable_config', 'enable_store',
-                 'enable_converter', 'fc_storage_valid_i', 'storage_i',
-                 'needed_y_cls_i', 'needed_iact_channel_cycles_i',
-                 'iact_x_add_up', 'channel_div_trans', 'x_lines_i',
-                 'needed_wght_cycles_i', 'needed_iact_router_cycles_i',
-                 'wght_size_x_i', 'wght_size_y_i', 'stride_x_i', 'stride_y_i',
-                 'y_lines_per_calc', 'needed_iact_buffer_words_i', 'iact_words_per_compute',
-                 'padding_x', 'padding_y'):
+                 'enable_converter', 'storage_i', 'iact_x_add_up',
+                 'needed_iact_router_cycles_i', 'wght_size_x_i', 'stride_x_i',
+                 'needed_iact_buffer_words_i', 'iact_words_per_compute'):
         getattr(dut, name).value = 0
     for prefix, count in (('rd_loop_limit_', 5), ('rd_addr_inc_', 5),
                           ('wr_loop_limit_', 3), ('wr_addr_inc_', 3)):
@@ -99,12 +95,9 @@ async def split_k_pairs(dut):
                                         pair * rows_in_bank + pe_row // banks,
                                         tuple(values[pos:pos + 2])))
             dut.storage_i.value = values[pos] | (values[pos + 1] << 8)
-            dut.fc_storage_valid_i.value = 1
             await tick()
-            dut.fc_storage_valid_i.value = 0
             if gaps and pos % 4 == 0:
                 await tick()  # Gaps must not advance the write cursor.
-        dut.fc_storage_valid_i.value = 0
         for _ in range(4):
             await tick()
         assert [write[1:] for write in writes] == expected_writes

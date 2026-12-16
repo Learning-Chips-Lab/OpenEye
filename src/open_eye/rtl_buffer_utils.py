@@ -488,7 +488,6 @@ def _log_iact_buffer_occupancy(dut, oep, max_addr=64):
         "send_data_out",
         "fsm_current_state",
         "choose_iact_buffer",
-        "iact_channels_per_pe_next_layer",
         "fsm_cycle",
         "skipIact_reg",
         "max_pooling",

@@ -46,21 +46,18 @@ async def convolution_window(dut):
     iact_write_inc_3 = 0
 
     for name in ("reset_cycle_i", "params", "enable_config", "enable_store",
-                 "enable_converter", "fc_storage_valid_i", "storage_i",
-                 "needed_y_cls_i", "needed_iact_channel_cycles_i",
-                 "x_lines_i", "needed_wght_cycles_i", "y_lines_per_calc",
-                 "fully_connected_i"):
+                 "enable_converter", "storage_i", "fully_connected_i"):
         getattr(dut, name).value = 0
     for prefix, count in (("rd_loop_limit_", 5), ("rd_addr_inc_", 5),
                           ("wr_loop_limit_", 3), ("wr_addr_inc_", 3)):
         for i in range(count):
             getattr(dut, prefix + str(i)).value = 0
     config = {
-        "params": x_start << 24,
-        "iact_channels_per_pe_i": channels, "channel_div_trans": channel_div_trans,
+        "params": x_start,
+        "iact_channels_per_pe_i": channels,
         "iact_x_add_up": 8, "needed_iact_router_cycles_i": needed_Iact_writes,
-        "wght_size_x_i": 3, "wght_size_y_i": 3, "stride_x_i": 1,
-        "stride_y_i": 1, "needed_iact_buffer_words_i": iact_buffer_words_per_write,
+        "wght_size_x_i": 3, "stride_x_i": 1,
+        "needed_iact_buffer_words_i": iact_buffer_words_per_write,
         "iact_words_per_compute": needed_Iact_writes * 3 * channels + 1,
 
         "rd_loop_limit_0": iact_read_limit_0,

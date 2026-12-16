@@ -23,10 +23,8 @@ registers:
   - {name: fc_size_reg, width: 20}
   - {name: iact_size_x, width: 12}
   - {name: iact_size_y, width: 8}
-  - {name: iact_size_c, width: 12}
   - {name: iact_x_per_cluster, width: 4}
   - {name: iact_x_add_up, width: 12}
-  - {name: psum_x_all_cluster, width: 16}
   - {name: padding_x, width: 4}
   - {name: padding_y, width: 4}
   - {name: psum_size_x, width: 12}
@@ -38,7 +36,6 @@ registers:
   - {name: fully_connected_layer, width: 1}
   - {name: choose_iact_buffer_output, width: ceil(log2(int(BRANCHES))), enable: int(BRANCHES) > 1}
   - {name: choose_iact_buffer_input, width: ceil(log2(int(BRANCHES))), enable: int(BRANCHES) > 1}
-  - {name: iact_channels_per_pe_next_layer, width: 4}
   - {name: needed_psum_storage_cycles_reg, width: 8}
   - {name: iact_channel_max_cycles, width: int(CHANNEL_CYCLE_WIDTH)}
   - {name: input_activations, width: 5}
@@ -48,12 +45,9 @@ registers:
   - {name: needed_iact_cycles_reg, width: 6}
   - {name: wght_addr_len_reg, width: 5}
   - {name: iact_channels_per_pe, width: 4}
-  - {name: channel_div_trans, width: 3}
   - {name: send_data_out, width: 1}
   - {name: iact_x_line_repetitions_reg, width: 8}
   - {name: start_param_array, width: int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)}
-  - {name: initial_upper_limit, width: 8}
-  - {name: iteration_for_kernels, width: 4}
   - {name: fsm_psum_limit, width: 24}
   - {name: cluster_per_conv_cycle, width: ceil(log2((int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS))+1))}
   - {name: iact_converter_max_cycles, width: 8}
@@ -64,7 +58,6 @@ registers:
   - {name: gemm_mode, width: 1}
   - {name: used_wght_per_PE, width: int(BUFFER_WIDTH_WGHT)}
   - {name: psum_output_words, width: 24}
-  - {name: overhang_discrepancy, width: 4}
   - {name: iact_read_limit_0, width: int(LIMIT_SIZE_IACT)}
   - {name: iact_read_limit_1, width: int(LIMIT_SIZE_IACT)}
   - {name: iact_read_limit_2, width: int(LIMIT_SIZE_IACT)}

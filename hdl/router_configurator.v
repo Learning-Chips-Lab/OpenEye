@@ -38,7 +38,6 @@
 ///   ROUTER_MODES_PSUM      - Router mode count for partial-sum traffic
 ///   FSM_CEIL_IACT_RTR_CCLS - Ceil of iact router config cycles
 ///   FSM_CEIL_WGHT_RTR_CCLS - Ceil of wght router config cycles
-///   FSM_CEIL_PSUM_RTR_CCLS - Ceil of psum router config cycles
 ///   FSM_PSUM_RTR_CCLS_C    - DMA bit width aligned to ROUTER_MODES_PSUM
 ///
 /// Ports:
@@ -72,7 +71,6 @@ module router_configurator #(
 
     parameter integer FSM_CEIL_IACT_RTR_CCLS = 1,
     parameter integer FSM_CEIL_WGHT_RTR_CCLS = 1,
-    parameter integer FSM_CEIL_PSUM_RTR_CCLS = 1,
     parameter integer FSM_PSUM_RTR_CCLS_C    = DMA_BITWIDTH - (DMA_BITWIDTH % ROUTER_MODES_PSUM)
 ) (
     // Clock and Reset
@@ -107,8 +105,6 @@ module router_configurator #(
   // anyway - needed_y_cls_reg_i can never exceed CLUSTER_ROWS - but every
   // branch still has to elaborate.
   localparam PSUM_CHOOSE_ROW_BITS = CLUSTER_COLUMNS * NUM_GLB_PSUM;
-  localparam PSUM_CHOOSE_REP_2    = (CLUSTER_ROWS / 2) > 0 ? (CLUSTER_ROWS / 2) : 1;
-  localparam PSUM_CHOOSE_REP_4    = (CLUSTER_ROWS / 4) > 0 ? (CLUSTER_ROWS / 4) : 1;
 
   reg [$clog2(CLUSTER_ROWS+1)-1:0]psum_choose_cycle_counter;
   reg [$clog2(CLUSTER_ROWS+1)-1:0]psum_choose_counter;

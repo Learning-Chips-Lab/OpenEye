@@ -34,10 +34,9 @@ Process 3: Iact Converter Parameter Distribution (lines 582–794)
 
 Distributes spatial parameters to each ``iact_stream_constructor``:
 
-- Computes ``iact_converter_x``, ``iact_converter_y``, ``iact_converter_c`` by iterating
+- Computes ``iact_converter_x`` by iterating
   over all cluster columns, rows, kernel indices, and y-lines
-- On each iteration: writes a 36-bit params word
-  ``{row_offset[3:0], x[7:0], y[7:0], iact_size_x[7:0], c[7:0]}`` to
+- On each iteration: writes a 12-bit params word ``{row_offset[3:0], x[7:0]}`` to
   ``iact_converter_params_reg[col][row]`` and pulses ``iact_converter_en_cfg_reg``
 - Manages ``param_array_reg`` bitmask to select which clusters get updated
 - During ``GET_WGHT`` or ``GET_IACT``: sweeps over all clusters; during
