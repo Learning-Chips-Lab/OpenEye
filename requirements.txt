@@ -2,6 +2,7 @@ tensorflow
 
 # dependencies to run the tests
 pytest
+pytest-xdist
 cocotb
 cocotb_test
 

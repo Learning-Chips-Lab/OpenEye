@@ -6,15 +6,13 @@
 
 Every kernel column needs its own PE row. With 3 PE rows per cluster a 5x5 kernel spans two
 cluster rows, so at least CLUSTER_ROWS=2 is needed. A third row has no partner and stays unused.
-The tests use `make run`, which checks the operands and partial sums of all PEs and the final
-results. They run one after the other, because `make run` regenerates the headers.
+The tests check the operands and partial sums of all PEs and the results of every layer. Run them
+in parallel with `pytest -n 24` (see make_runner.py).
 """
 
-import os
-import subprocess
-from pathlib import Path
-
 import pytest
+
+from make_runner import check_isolated, run_isolated
 
 SINGLE, STACK, POOL = "Convolution_Single", "Convolution_Stack", "Conv_Pool_Conv"
 
@@ -33,36 +31,11 @@ CASES = [
 
 
 def _run(tmp_path, **settings):
-    """Run `make run` and return (exit code, log)."""
-    defaults = {
-        "KERNEL_SIZE_X": 5,
-        "KERNEL_SIZE_Y": 5,
-        "DMA_BITWIDTH": 64,
-        "SPARSITY_EN": 0,
-        "STRIDE": 1,
-        "BUFFER_WIDTH_IACT": 17,
-        "BUFFER_WIDTH_PSUM": 19,
-        "BUFFER_WIDTH_WGHT": 19,
-        "QUANT_AMOUNT": 64,
-        "OPENEYE_BIAS_STEP": 1000,
-        "LOGGER_LEVEL": 20,
-        "WAVES": 0,
-        "SIM_BUILD_DIR": tmp_path / "sim_build",
-        "COCOTB_RESULTS_FILE": tmp_path / "results.xml",
-    }
-    args = [f"{name}={value}" for name, value in (defaults | settings).items()]
-    cwd = Path(__file__).resolve().parent
-    env = os.environ | {"PWD": str(cwd)}  # the Makefile builds its paths from $PWD
-    result = subprocess.run(["make", "run", *args], cwd=cwd, env=env, capture_output=True, text=True)
-    return result.returncode, result.stdout + result.stderr
+    return run_isolated(tmp_path, KERNEL_SIZE_X=5, KERNEL_SIZE_Y=5, **settings)
 
 
 def _make_run(tmp_path, **settings):
-    returncode, log = _run(tmp_path, **settings)
-    assert returncode == 0, log[-5000:]
-    # The PE checks must have run; they only warn about layers they do not cover.
-    assert "PE psum check: layer" in log
-    assert "is not covered, skipping" not in log and "no valid pass schedule" not in log
+    check_isolated(tmp_path, KERNEL_SIZE_X=5, KERNEL_SIZE_Y=5, **settings)
 
 
 @pytest.mark.parametrize("columns", [1, 2])
