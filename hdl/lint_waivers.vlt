@@ -2,6 +2,8 @@
 // Only cases where fixing the warning is not sensible are listed here:
 // module interfaces that must stay stable, configuration-dependent logic,
 // and structural artifacts of generate arrays.
+// The lint run elaborates OpenEye_FPGA with the default configuration of
+// test/cocotb_fpga/Makefile (SERIAL=1, SPARSITY_EN=0).
 `verilator_config
 
 // --- Intentionally unconnected outputs -------------------------------------
@@ -47,12 +49,12 @@ lint_off -rule UNUSEDPARAM -file "*RAM_DP_RW.v" -match "*'Implementation'*"
 // Systolic pass-through is only active for SYSTOLIC_GEMM_EN=1.
 lint_off -rule UNUSEDSIGNAL -file "*PE_cluster.v" -match "*'iact_pass_*"
 lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'iact_pass_*"
-// dw_mode_w is only read by the dense state machine, the lint run elaborates SPARSITY_EN=1.
+// dw_mode_w is only read by the dense state machine.
 lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'dw_mode_w'*"
 // Only the low bit of these psum ready vectors is read.
 lint_off -rule UNUSEDSIGNAL -file "*PE_cluster.v" -match "*'pe_router_psum_ready_i'*"
 lint_off -rule UNUSEDSIGNAL -file "*PE_cluster.v" -match "*'psum_ready_reg'*"
-// Adder 3 exists only for SERIAL=1, the lint run elaborates SERIAL=0.
+// Adder 3 exists only for SERIAL=1.
 lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'adder_tree_*"
 lint_off -rule UNDRIVEN -file "*PE.v" -match "*'adder_tree_o'*"
 // Output of the iact SPad that the PE does not use.
@@ -63,3 +65,86 @@ lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_words_iact_S'*"
 // links that point out of the array (top row / bottom row) stay unused.
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*_top_*_cluster_w'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*_bottom_*_cluster_w'*"
+
+// --- Sparse mode (SPARSITY_EN=1) -------------------------------------------
+// Overhead handling and address SPads, not read in dense mode.
+lint_off -rule UNUSEDSIGNAL -file "*data_pipeline_iact.v" -match "*'transmission_counter_delay'*"
+lint_off -rule UNUSEDSIGNAL -file "*data_pipeline_wght.v" -match "*'overhead_delay_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*data_pipeline_wght.v" -match "*'over_ending'*"
+lint_off -rule UNUSEDSIGNAL -file "*data_pipeline_wght.v" -match "*'input_words_w'*"
+lint_off -rule UNUSEDSIGNAL -file "*data_pipeline_wght.v" -match "*'overhead_output'*"
+lint_off -rule UNUSEDSIGNAL -file "*data_pipeline_wght.v" -match "*'overhead_temp'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'iact_addr_SPad_data_r'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'wght_addr_SPad_data_r'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'iact_addr_SPad_addr'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'wght_addr_SPad_addr'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'iact_data_spad_oh'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'wght_data_spad_oh_acc'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'fast_cycle'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'iact_addr_SPad_en_r'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'wght_addr_SPad_en_r'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_iact_addr_w'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_iact_data_w'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_iact_en_w'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_wght_addr_w'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_wght_data_w'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_wght_en_w'*"
+lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_words_wght'*"
+
+// --- Parallel mode (SERIAL=0) ----------------------------------------------
+// The global buffer of a cluster is only used with SERIAL=0.
+lint_off -rule UNUSEDSIGNAL -file "*GLB_cluster.v" -match "*'data_write_enable_iact_i'*"
+lint_off -rule UNUSEDSIGNAL -file "*GLB_cluster.v" -match "*'data_write_enable_i'*"
+lint_off -rule UNUSEDSIGNAL -file "*GLB_cluster.v" -match "*'ext_mem_iact_addr_i'*"
+lint_off -rule UNUSEDSIGNAL -file "*GLB_cluster.v" -match "*'ext_mem_psum_addr_i'*"
+lint_off -rule UNUSEDSIGNAL -file "*GLB_cluster.v" -match "*'router_cluster_iact_enable_o_delay_2'*"
+lint_off -rule UNUSEDSIGNAL -file "*GLB_cluster.v" -match "*'router_cluster_psum_enable_o_delay_2'*"
+lint_off -rule UNDRIVEN -file "*GLB_cluster.v" -match "*'router_cluster_iact_enable_o_delay_1'*"
+lint_off -rule UNDRIVEN -file "*GLB_cluster.v" -match "*'router_cluster_psum_enable_o_delay_1'*"
+// The registered router modes are only read with SERIAL=0.
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'router_mode_iact_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'router_mode_psum_reg'*"
+// Input registers for OpenEye_Parallel as top level (IS_TOPLEVEL=1).
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'iact_data_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'iact_enable_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'wght_data_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'wght_enable_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'compute_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'data_mode_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'gemm_mode_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'kernel_per_pe_cluster_i_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'compute_mask_i_reg'*"
+
+// --- OpenEye_FPGA ----------------------------------------------------------
+// The memories that always write whole words leave the mask open (see RAM_SP.v).
+lint_off -rule PINMISSING -file "*OpenEye_FPGA.v" -match "*'wr_mask_i'*"
+// Generate block IACT_CONVERTER_X and register iact_converter_x.
+lint_off -rule SIMILARNAME -file "*OpenEye_FPGA.v" -match "*'IACT_CONVERTER_X'*"
+// Only for the waveform (UNPACKED_TRACES_ENABLED).
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'quantized_out_trace'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'offset_out_trace'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'exp_out_trace'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'mant_out_trace'*"
+// Register or sum is wider than the part that is needed.
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'kernel_per_pe_cluster_reg'*"
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'fsm_iact_params_next'*"
+lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'packed_shift'*"
+lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_0'*"
+lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_1'*"
+lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_2'*"
+lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_3'*"
+// Temporary values of loops (results_ready, converters_ready, pe_value, pe_position)
+// are assigned with '='. They must not be mixed with '<=' on the same register.
+lint_off -rule BLKSEQ -file "*OpenEye_FPGA.v"
+lint_off -rule BLKSEQ -file "*psum_pipeline.v"
+lint_off -rule BLKSEQ -file "*iact_stream_constructor.v"
+
+// --- Generated headers -----------------------------------------------------
+// The generator writes all parameters, also those a module does not read, and
+// regmap_params.vh repeats the names of two of them at file level.
+lint_off -rule UNUSEDPARAM -file "*OpenEye_FPGA.v" -match "*'IS_TOPLEVEL'*"
+lint_off -rule UNUSEDPARAM -file "*parameters_FPGA.vh" -match "*'LIMIT_SIZE_WGHT'*"
+lint_off -rule UNUSEDPARAM -file "*parameters_FPGA.vh" -match "*'AVERAGE_POOLING'*"
+lint_off -rule UNUSEDPARAM -file "*parameters_PE_cluster.vh" -match "*'USE_DSP'*"
+lint_off -rule VARHIDDEN -file "*" -match "*'DMA_BITWIDTH'*"
+lint_off -rule VARHIDDEN -file "*parameters_FPGA.vh" -match "*'TRANSMISSIONS'*"

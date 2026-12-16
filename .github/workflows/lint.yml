@@ -7,11 +7,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install verilator
-        run: sudo apt install -y verilator
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: install verilator and PyYAML
+        run: |
+          sudo apt update && sudo apt install -y verilator
+          pip install pyyaml
+
+      - name: generate register map and parameter headers
+        # dma_storage.v and the parameters_*.vh files are not in the repository.
+        run: make -C test/cocotb_fpga gen_rtl
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
 
       - name: run verilator lint
-        # PE.v and PE_cluster.v `include generated parameter headers that only
-        # exist in a simulation build directory; the ifdef fallbacks give the
-        # linter the same defaults.
-        run: verilator --lint-only -Wall -Ihdl/ +define+USE_INTERNAL_PARAMS_PE +define+USE_INTERNAL_PARAMS_PE_cluster hdl/lint_waivers.vlt hdl/OpenEye_Parallel.v
+        # OpenEye_FPGA with the default configuration of test/cocotb_fpga/Makefile.
+        run: >
+          verilator --lint-only -Wall -Ihdl -Ihdl/include -Itest/cocotb_fpga
+          --top-module OpenEye_FPGA hdl/lint_waivers.vlt hdl/OpenEye_FPGA.v
