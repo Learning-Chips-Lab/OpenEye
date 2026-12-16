@@ -217,6 +217,7 @@ run: gen_rtl
 run_isolated: compile_only gen_files
 	@rm -rf $(ROOT_DIR)/runs
 	@pids=""; \
+	names=""; \
 	for entry in $$(cat $(ROOT_DIR)/demo/hw_layer_entries.txt); do \
 		idx="$${entry%%:*}"; \
 		dir_name="$${entry#*:}"; \
@@ -231,7 +232,27 @@ run_isolated: compile_only gen_files
 				SIM_BUILD=$(SIM_BUILD_DIR) \
 				VERILOG_SOURCES="" > sim.log 2>&1) & \
 		pids="$$pids $$!"; \
+		names="$$names $$dir_name"; \
 	done; \
+	echo "=== Waiting for all simulations to finish... ==="; \
+	fail=0; \
+	set -- $$names; \
+	for pid in $$pids; do \
+		dir_name=$$1; shift; \
+		if wait $$pid; then \
+			echo "[PASS] $$dir_name"; \
+		else \
+			echo "[FAIL] $$dir_name (see runs/$$dir_name/sim.log)"; \
+			fail=1; \
+		fi; \
+	done; \
+	echo "=== Simulation Outputs ==="; \
+	for entry in $$(cat $(ROOT_DIR)/demo/hw_layer_entries.txt); do \
+		dir_name="$${entry#*:}"; \
+		echo "--- $$dir_name ---"; \
+		cat $(ROOT_DIR)/runs/$$dir_name/sim.log; \
+	done; \
+	exit $$fail
     
 sim:
 	@make -f $(shell cocotb-config --makefiles)/Makefile.sim SIM_BUILD=$(SIM_BUILD_DIR) sim
