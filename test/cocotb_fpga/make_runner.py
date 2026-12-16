@@ -45,14 +45,14 @@ def _create_workspace(path):
     return tests
 
 
-def run_isolated(tmp_path, **settings):
-    """Run `make run_isolated` and return (exit code, log of all layers)."""
+def run_make(tmp_path, target="run_isolated", **settings):
+    """Run `make <target>` and return (exit code, log). `run` simulates the whole net in one go."""
     workspace = tmp_path / "workspace"
     cwd = _create_workspace(workspace)
     args = [f"{name}={value}" for name, value in (DEFAULTS | settings).items()]
     python_path = os.pathsep.join(filter(None, [str(workspace / "src"), os.environ.get("PYTHONPATH")]))
     env = os.environ | {"PWD": str(cwd), "PYTHONPATH": python_path}  # the Makefile builds its paths from $PWD
-    result = subprocess.run(["make", "run_isolated", *args], cwd=cwd, env=env, capture_output=True, text=True)
+    result = subprocess.run(["make", target, *args], cwd=cwd, env=env, capture_output=True, text=True)
     if result.returncode == 0:
         shutil.rmtree(workspace)  # kept after a failure: runs/<layer>/sim.log
     return result.returncode, result.stdout + result.stderr
@@ -60,7 +60,7 @@ def run_isolated(tmp_path, **settings):
 
 def check_isolated(tmp_path, **settings):
     """Run `make run_isolated`; every layer must pass, including the checks of all PEs."""
-    returncode, log = run_isolated(tmp_path, **settings)
+    returncode, log = run_make(tmp_path, **settings)
     failed = "\n".join(line for line in log.splitlines() if line.startswith("[FAIL]"))
     assert returncode == 0, f"{failed}\nFiles: {tmp_path / 'workspace'}\n{log[-5000:]}"
     # The PE checks must have run; they only warn about layers they do not cover.

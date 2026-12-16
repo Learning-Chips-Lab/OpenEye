@@ -486,13 +486,13 @@ reg [1023:0] fst_path;
   // These per-cell register arrays drive the 32 RAM_SP instances in BUFFER_A.
   // The gen_RAM_wires generate block connects these regs to the RAM ports.
   // -----------------------------------------------------------------------
-  reg  [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer;                                       // Selects the active half of the double-buffer (address MSB); toggled between layers via choose_iact_buffer_input/output.
+  reg  [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer;                                       // Part of the iact buffer (upper address bits) that holds the current branch; set via choose_iact_buffer_input/output.
   wire [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_input;                                // Value choose_iact_buffer should take when the host is loading new activations (from dma_storage).
   wire [BRANCHES_CLOG == 0 ? 0 : BRANCHES_CLOG-1:0] choose_iact_buffer_output;                               // Value choose_iact_buffer should take when psums are being written back as activations (from dma_storage).
   wire fully_connected_layer;                                   // When 1: layer is a fully-connected (FC) layer; modifies iact packing and weight/psum addressing (from dma_storage).
   wire dw_mode;                                                 // When 1: layer is a depthwise convolution (DW) layer; modifies pe calculations.
   wire pooling;                                             // 1: 2x2 max pooling of the quantized results (from dma_storage).
-  reg [            BRANCHES_WIDTH-1:0] iact_buffer_addr_reg      [IACT_RAM_CELLS-1:0]; // Per-cell read/write address; advanced by the sliding-window logic in CONVERT_IACT.
+  reg [         BUFFER_WIDTH_IACT-1:0] iact_buffer_addr_reg      [IACT_RAM_CELLS-1:0]; // Per-cell read/write address; advanced by the sliding-window logic in CONVERT_IACT.
 
   // -----------------------------------------------------------------------
   // Iact Stream Constructor Control
@@ -2215,7 +2215,9 @@ end
   // -----------------------------------------------------------------------
   for (k_gen = 0; k_gen < IACT_RAM_CELLS; k_gen=k_gen+1) begin : gen_RAM_wires
     if (BRANCHES != 1) begin : gen_branch_addr
-      assign iact_buffer_addr[k_gen] = {choose_iact_buffer, iact_buffer_addr_reg[k_gen]};
+      // The upper address bits select the part of a branch. They are ORed, not concatenated:
+      // in part 0 the address may run on through the whole buffer if no other branch is stored.
+      assign iact_buffer_addr[k_gen] = {choose_iact_buffer, {BRANCHES_WIDTH{1'b0}}} | iact_buffer_addr_reg[k_gen];
     end else begin : gen_single_addr
       assign iact_buffer_addr[k_gen] = iact_buffer_addr_reg[k_gen];
     end
@@ -2266,9 +2268,10 @@ end
     // -------------------------------------------------------------------
     // BUFFER_A: Iact Double-Buffer (32 × RAM_SP)
     // Instantiates IACT_RAM_CELLS single-port SRAMs, each 64 bits wide
-    // and BUFFER_WIDTH_IACT deep.  The MSB of addr_i is choose_iact_buffer,
-    // implementing ping/pong double-buffering: the host writes into one half
-    // while the converters read from the other.
+    // and BUFFER_WIDTH_IACT deep.  The upper bits of addr_i are choose_iact_buffer:
+    // with BRANCHES > 1 the results of parallel branches lie in separate parts.
+    // Activations that are stored alone start in part 0 and may use all parts.
+    // Which case applies is decided by the host software (execution_plan.py).
     // Pipelined=1 means the read data appears one cycle after rd_en_i.
     // -------------------------------------------------------------------
     for (j_gen = 0; j_gen < IACT_RAM_CELLS; j_gen=j_gen+1) begin : BUFFER_A

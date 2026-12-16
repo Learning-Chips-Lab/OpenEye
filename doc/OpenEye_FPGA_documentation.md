@@ -110,7 +110,7 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
 | `fc_size_reg` | 12 | FC layer input size |
 | `add_up` | 2 | Extra overlap pixels to pad the iact width |
 | `iact_x_line_repetitions` | 8 | Number of times a horizontal iact line repeats |
-| `choose_iact_buffer_input/output` | 1 | Which half of the double-buffer is used for loading vs. reading |
+| `choose_iact_buffer_input/output` | log2(`BRANCHES`) | Part of the iact buffer (upper address bits) for the activations / the results of the layer |
 | `psum_delay_reg` | 4 | Pipeline delay through PSUM cluster |
 
 ---
@@ -122,7 +122,7 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
 
 32 identical single-port SRAMs form the **iact ping-pong buffer**. Each cell is:
 - `DataWidth = RAM_CELLS_WORD_BITWIDTH = 64` bits (8 bytes = 8 INT8 pixels)
-- `AddrWidth = RAM_CELLS_ADDR_WIDTH = 12` bits (4096 addresses per cell; address bit [11] selects ping vs. pong half via `choose_iact_buffer`)
+- `AddrWidth = RAM_CELLS_ADDR_WIDTH = 12` bits (4096 addresses per cell; with `BRANCHES > 1` the upper log2(`BRANCHES`) address bits select the part of a branch via `choose_iact_buffer`)
 - `Pipelined = 1` (read data appears one clock after address)
 
 The 32 cells are addressed in a rotating fashion. During `GET_IACT`, incoming DMA data is written to successive cells via `current_buffer_n`. During `CONVERT_IACT`, all 32 cells are read in parallel and their data is fed to the `iact_stream_constructor` instances.
@@ -373,7 +373,7 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `fc_size_reg[11:0]` | FC layer input length |
 | `output_cycles[7:0]` | Output buffer read cycles |
 | `add_up[2:0]` | Extra overlap columns |
-| `choose_iact_buffer_input/output` | Double-buffer selector |
+| `choose_iact_buffer_input/output` | Part of the iact buffer (upper address bits), see 9.3 |
 
 ### 5.3 Hyperparameter Registers (set by main FSM)
 
@@ -409,7 +409,7 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 
 | Signal | Type | Description |
 |---|---|---|
-| `choose_iact_buffer` | reg | Selects which half (0/1) of the double-buffer is active |
+| `choose_iact_buffer` | reg | Part of the iact buffer that is active (upper address bits) |
 | `current_buffer_n[7:0]` | reg | Current write cell index (0–31) |
 | `current_buffer_n_1[7:0]` | reg | Previous write cell index (for address update pipeline) |
 | `current_buffer_addr[10:0]` | reg | Current write address within a cell |
@@ -817,7 +817,10 @@ If `UNPACKED_TRACES_ENABLED == 1`, generates named wire aliases for each element
 Generates 32 `RAM_SP` instances for the iact double-buffer. Each instance:
 - Read enable: `buffer_SP_en_r[j] & !buffer_SP_en_w[j]` (priority write)
 - Write enable: `buffer_SP_en_w[j]`
-- Address: `{choose_iact_buffer, buffer_SP_addr[j]}` — MSB selects ping/pong half
+- Address: `{choose_iact_buffer, 0...0} | iact_buffer_addr_reg[j]`. The address register covers the whole buffer.
+  - Parallel branches (`BRANCHES` = power of two): the results of each branch lie in their own part, selected by the upper address bits. A branch must not be larger than its part.
+  - Activations that are stored alone start in part 0 and run on through the other parts, so they can use the whole buffer.
+  - The host software decides which case applies (`find_shared_iacts` in `src/open_eye/execution_plan.py`).
 
 ### 9.4 `IACT_CONVERTER_X/Y` generate (i_gen/j_gen, lines 2788–2834)
 Generates `CLUSTER_COLUMNS × CLUSTER_ROWS` instances of `iact_stream_constructor`. Connects:
@@ -856,7 +859,7 @@ data_dma_i ──reg──► data_dma_i_reg
                     buffer_SP_data_w_reg[current_buffer_n % 32]
                           │
                     RAM_SP[current_buffer_n % 32]
-                    addr = {choose_iact_buffer, current_buffer_addr}
+                    addr = {choose_iact_buffer, 0...0} | current_buffer_addr
 ```
 
 64-bit DMA words are written to successive RAM cells, rotating through cells 0–31 with address `current_buffer_addr` incrementing every 32 writes.

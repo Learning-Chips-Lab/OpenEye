@@ -101,11 +101,11 @@ def iact_cells_per_group(oep):
 
 
 def _write_ram_words_to_branch(dut, ram_words, oep, branch_idx=0):
-    """Write a flat sequence of packed RAM words into the specified BUFFER_A half."""
+    """Write a flat sequence of packed RAM words into the part of a branch in BUFFER_A."""
     if not ram_words:
         return
 
-    base_addr = int(branch_idx) * (1 << (int(oep.BUFFER_WIDTH_IACT) - 1))
+    base_addr = int(branch_idx) * oep.iact_branch_depth()
     logger.info(
         "Preloading %d words into BUFFER_A (branch=%d, base_addr=%d)",
         len(ram_words),
@@ -186,7 +186,7 @@ def compare_iact_storage(ptp, dut, iact_ref, oep, layer_params, slot_idx=0):
         )
         return False
 
-    branch_idx = int(layer_params.choose_iact_storage_output) * (1 << (int(oep.BUFFER_WIDTH_IACT) - 1))
+    branch_idx = int(layer_params.choose_iact_storage_output) * oep.iact_branch_depth()
     error_found = False
     errors_logged = 0
     for index, ref_word in enumerate(expected):
@@ -249,7 +249,7 @@ def compare_iact_stream_storage(dut, iact_words, oep, branch_idx=0):
     word_bw = int(oep.IACT_RAM_CELLS_WORD_BITWIDTH)
     words_per_row = -(-cells * word_bw // dma_w)
     cell_mask = (1 << word_bw) - 1
-    base = int(branch_idx) * (1 << (int(oep.BUFFER_WIDTH_IACT) - 1))
+    base = int(branch_idx) * oep.iact_branch_depth()
     rows = len(iact_words) // words_per_row
 
     logger.info(

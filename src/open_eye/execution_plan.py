@@ -192,6 +192,44 @@ def build_edge_to_slot_map(rel_layers):
     return edge_to_slot
 
 
+def find_shared_iacts(order, rel_layers):
+    """Layers whose activations share the iact buffer with those of another branch.
+
+    Activations lie in the buffer from the layer that writes them to the last layer that reads
+    them. Activations from the host are only there while their layer reads them. Where two of
+    them are stored at the same time, each gets its own part of the buffer (BRANCHES). All
+    others may use the whole buffer.
+
+    Returns (layers with shared input, layers with shared output).
+    """
+    def on_hardware(name):
+        return any(kind in name for kind in ("conv", "dense", "gemm", "matmul"))
+
+    def readers(name):
+        found = []
+        for layer in rel_layers["Next_Layer"].get(name, ()):
+            found += [layer] if on_hardware(layer) else readers(layer)
+        return found
+
+    # (first time, last time, writing layer, reading layers); layer n reads at 2n and writes at 2n + 1.
+    step = {name: 2 * n for n, name in enumerate(order)}
+    stored = []
+    for name in order:
+        targets = readers(name)
+        if on_hardware(name) and name not in rel_layers["Host_Output"]:
+            if targets:
+                stored.append((step[name] + 1, max(step[t] for t in targets), name, targets))
+        elif on_hardware(name) or "input" in name:
+            stored += [(step[t], step[t], None, [t]) for t in targets]
+
+    shared_inputs, shared_outputs = set(), set()
+    for i, (first, last, writer, targets) in enumerate(stored):
+        if any(i != j and first <= other[1] and other[0] <= last for j, other in enumerate(stored)):
+            shared_inputs.update(targets)
+            shared_outputs.add(writer)
+    return shared_inputs, shared_outputs
+
+
 def build_layer_parameters(model, params, rel_layers):
     """Compute the LayerParameters of all layers, last layer first.
 
@@ -201,6 +239,9 @@ def build_layer_parameters(model, params, rel_layers):
     """
     host_output = rel_layers["Host_Output"] = set()
     while True:
+        rel_layers["Shared_Iacts"] = find_shared_iacts([layer.name for layer in model], rel_layers)
+        if params.BRANCHES == 1 and rel_layers["Shared_Iacts"][1]:
+            raise ValueError("The net has parallel branches, their activations need BRANCHES=2 or more.")
         layer_parameters = {}
         for layer_number, layer in reversed(list(enumerate(model))):
             lpar = lp.LayerParameters(layer_parameters, layer, params, rel_layers, layer_number)

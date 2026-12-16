@@ -12,7 +12,7 @@ in parallel with `pytest -n 24` (see make_runner.py).
 
 import pytest
 
-from make_runner import check_isolated, run_isolated
+from make_runner import check_isolated, run_make
 
 SINGLE, STACK, POOL = "Convolution_Single", "Convolution_Stack", "Conv_Pool_Conv"
 
@@ -31,7 +31,7 @@ CASES = [
 
 
 def _run(tmp_path, **settings):
-    return run_isolated(tmp_path, KERNEL_SIZE_X=5, KERNEL_SIZE_Y=5, **settings)
+    return run_make(tmp_path, KERNEL_SIZE_X=5, KERNEL_SIZE_Y=5, **settings)
 
 
 def _make_run(tmp_path, **settings):

@@ -518,6 +518,13 @@ class LayerParameters:
         else:
             self.choose_iact_storage_output = 0
 
+        # Activations that are stored alone start in part 0 and may use the whole buffer.
+        shared_inputs, shared_outputs = self.rel_layers.get("Shared_Iacts", ((), ()))
+        if self.layer_name not in shared_inputs and not isinstance(self.choose_iact_storage_input, list):
+            self.choose_iact_storage_input = 0
+        if self.layer_name not in shared_outputs:
+            self.choose_iact_storage_output = 0
+
         # 3. Quantization parameters
         num_q = min(self.filters, len(self.quantize))
         if hasattr(layer, "quantization_factor"):
@@ -1150,7 +1157,11 @@ class LayerParameters:
         and the RAM of each iact_stream_constructor. The latter also stores the zero
         padding rows that the hardware adds in the first tile.
         """
-        rows = params.iact_buffer_values() // (self.iact_size_x * self.padded_channels)
+        parts = None
+        if self.layer_name in self.rel_layers.get("Shared_Iacts", ((), ()))[0]:
+            # Concatenated inputs lie in one part each.
+            parts = max(len(self.rel_layers["Previous_Layer"].get(self.prev_layers[0], ())), 1) if "concat" in self.prev_layers[0] else 1
+        rows = params.iact_buffer_values(parts) // (self.iact_size_x * self.padded_channels)
         # ADDRWIDTH of iact_stream_constructor; iact_buffer_words_per_write has the same width
         words = (1 << (params.BUFFER_WIDTH_IACT + 5 - math.ceil(math.log2(params.Clusters)))) - 1
         constructor_rows = words // (self.iact_repetitions_per_write * self.diff_iact_layer)
@@ -1227,7 +1238,8 @@ class LayerParameters:
         size = 1 if self.fully_connected else math.prod(self.result_size())
         # The packer may write one more RAM row of zeros behind the results.
         row = params.IACT_RAM_CELLS * params.IACT_RAM_CELLS_WORD_BITWIDTH // params.IACT_Bitwidth
-        return bool(self.next_layers) and 2 * math.ceil(self.filters / 2) * size + row > params.iact_buffer_values()
+        parts = 1 if self.layer_name in self.rel_layers.get("Shared_Iacts", ((), ()))[1] else None
+        return bool(self.next_layers) and 2 * math.ceil(self.filters / 2) * size + row > params.iact_buffer_values(parts)
 
     def _split_into_tiles(self, params, make_row_tile=None):
         """Split the layer into several transmissions if the iact, weight or psum buffer is too small.

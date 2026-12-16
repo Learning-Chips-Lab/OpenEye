@@ -399,9 +399,15 @@ class OpenEyeParameters(object):
 
 
 
-    def iact_buffer_values(self):
-        """Number of activations in the part of the iact buffer that one branch can use."""
-        depth = 1 << (self.BUFFER_WIDTH_IACT - math.ceil(math.log2(self.BRANCHES)))
+    def iact_branch_depth(self):
+        """Number of addresses in the part of the iact buffer that belongs to one branch."""
+        if self.BRANCHES < 1 or self.BRANCHES & (self.BRANCHES - 1):
+            raise ValueError(f"BRANCHES={self.BRANCHES} must be a power of two.")
+        return (1 << self.BUFFER_WIDTH_IACT) // self.BRANCHES
+
+    def iact_buffer_values(self, parts=None):
+        """Number of activations in the given number of branch parts of the iact buffer (default: all)."""
+        depth = self.iact_branch_depth() * min(parts or self.BRANCHES, self.BRANCHES)
         return depth * self.IACT_RAM_CELLS * (self.IACT_RAM_CELLS_WORD_BITWIDTH // self.IACT_Bitwidth)
 
 
