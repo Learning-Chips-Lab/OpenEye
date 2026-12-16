@@ -36,6 +36,7 @@ class PePsumReference:
         self.fmap = np.asarray(fmap, dtype=np.int64)
         self.active = np.asarray(lpar.computing_mx)  # [cl_x][cl_y][pe_y][pe_x]
         self.num_psums = int(lpar.used_psum_per_PE)
+        self.used_cluster_rows = oep.Clusters_Y
         # A tile may compute only some filter sets: (first set, number of sets)
         self.part = getattr(lpar, "filter_sets", None)
 
@@ -66,11 +67,13 @@ class ConvPePsumReference(PePsumReference):
         self.kernels_per_cluster = int(lpar.kernel_per_pe_cluster)
         self.channel_groups = int(lpar.iact_transmissions_pe)
         self.rows_of_clusters = int(lpar.used_Y_cluster)
+        # Cluster rows that do not fill a whole package must stay unused.
+        self.used_cluster_rows = self.rows_of_clusters * int(lpar.Y_Cluster_Packages)
         self.x_slots = math.ceil(lpar.iact_x_add_up / self.stride_x)
-        self.clusters_per_block = oep.Clusters_X * math.ceil(
-            self.rows_of_clusters * self.x_slots / (oep.Clusters_X * oep.PEs_X)
+        self.clusters_per_block = (
+            oep.Clusters_X * self.rows_of_clusters * math.ceil(self.x_slots / (oep.Clusters_X * oep.PEs_X))
         )
-        self.clusters_per_block = min(self.clusters_per_block, oep.Clusters)
+        self.clusters_per_block = min(self.clusters_per_block, oep.Clusters_X * self.used_cluster_rows)
         if self.kernel_blocks > 1:
             # Several kernels per pass: each filter block occupies reserved_clusters
             # (counted in packages of used_Y_cluster cluster rows).
@@ -483,6 +486,12 @@ def compare_pe_operands(dut, oep, reference, pass_idx):
     iact_bits, wght_bits = int(oep.IACT_Bitwidth), int(oep.WGHT_Bitwidth)
     compute = str(dut.OpenEye_Parallel.compute_cluster_i_reg.value)[::-1]
     pes_per_cluster = oep.PEs_X * oep.PEs_Y
+    for cl_x in range(oep.Clusters_X):
+        for cl_y in range(reference.used_cluster_rows, oep.Clusters_Y):
+            first = (cl_x * oep.Clusters_Y + cl_y) * pes_per_cluster
+            assert set(compute[first : first + pes_per_cluster]) == {"0"}, (
+                f"cluster(x={cl_x},y={cl_y}) must be unused, but its PEs were started in pass {pass_idx}"
+            )
     pes = np.argwhere(reference.active == 1).tolist()
     wrong_pes = 0
     for cl_x, cl_y, pe_y, pe_x in pes:

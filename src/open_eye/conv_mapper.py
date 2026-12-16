@@ -337,6 +337,7 @@ class ConvMapper(LayerMapper):
         """Configure input activation (iact) router settings for all clusters.
 
         Routing values:
+        - 0: Unused cluster row
         - 1: Single Y cluster mode
         - 9: First cluster in multi-Y-cluster group (multiple PEs per cluster)
         - 17: Last cluster in multi-Y-cluster group (multiple PEs per cluster)
@@ -352,12 +353,16 @@ class ConvMapper(LayerMapper):
             return [0] if params.SERIAL else [[[[] for _ in range(num_glb_iact)]]]
 
         used_y = layer_params.used_Y_cluster
+        # Rows that do not fill a whole package are unused: switched off, so that they report ready.
+        used_rows = used_y * layer_params.Y_Cluster_Packages
         multi_pe_y = layer_params.used_PEs_Y > 1
 
         if params.SERIAL:
             flat_values = []
             for cl_y in range(clusters_y):
-                if used_y == 1:
+                if cl_y >= used_rows:
+                    val = 0
+                elif used_y == 1:
                     val = 1
                 elif multi_pe_y:
                     if (cl_y % used_y) == 0:
@@ -373,7 +378,9 @@ class ConvMapper(LayerMapper):
 
         storage = [[[0] * num_glb_iact for _ in range(clusters_y)] for _ in range(clusters_x)]
         for cl_y in range(clusters_y):
-            if used_y == 1:
+            if cl_y >= used_rows:
+                val = 0
+            elif used_y == 1:
                 val = 1
             elif multi_pe_y:
                 if (cl_y % used_y) == 0:

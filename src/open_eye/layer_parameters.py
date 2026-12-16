@@ -304,8 +304,8 @@ class LayerParameters:
     def check_for_multiple_lines_per_computation(self, params):
         """Determine how many Y lines and kernels can be processed simultaneously."""
         self.used_PEs_Y = self.kernel_size[0] * self.kernel_per_pe_cluster
-        self.used_Y_cluster = math.ceil(self.used_PEs_Y / params.PEs_Y)
-        usable_pes = params.PEs_X * math.floor(params.Clusters / self.used_Y_cluster)
+        self.calculate_used_Y_cluster(params)
+        usable_pes = params.PEs_X * self.available_X_Cluster_Packages
 
         if math.ceil(self.output_shape[1] / params.PEs_X) >= math.ceil(usable_pes / params.PEs_X):
             self.iact_x_line_repetitions = math.ceil(self.output_shape[1] / usable_pes)
@@ -327,12 +327,19 @@ class LayerParameters:
             # Currently disabled - process one Y line at a time
 
     def calculate_used_Y_cluster(self, params):
-        """Calculate the number of Y-direction clusters needed for this layer."""
+        """Calculate the cluster rows per kernel (a package) and the number of packages.
+
+        Cluster rows that do not fill a whole package stay unused, e.g. the last of
+        three rows with a 5x5 kernel and 3 PE rows per cluster.
+        """
         self.used_Y_cluster = math.ceil(self.used_PEs_Y / params.PEs_Y)
-        self.Y_Cluster_Packages = math.floor(params.Clusters_Y / self.used_Y_cluster)
-        self.used_Y_cluster += math.floor(
-            (params.Clusters_Y - (self.used_Y_cluster * self.Y_Cluster_Packages)) / self.Y_Cluster_Packages
-        )
+        self.Y_Cluster_Packages = params.Clusters_Y // self.used_Y_cluster
+        if self.Y_Cluster_Packages == 0:
+            raise ValueError(
+                f"Layer '{self.layer_name}': a {self.kernel_size[0]}x{self.kernel_size[1]} kernel needs "
+                f"{self.used_PEs_Y} PE rows, i.e. CLUSTER_ROWS >= {self.used_Y_cluster} with {params.PEs_Y} PE rows "
+                f"per cluster, but CLUSTER_ROWS={params.Clusters_Y}."
+            )
         self.available_X_Cluster_Packages = self.Y_Cluster_Packages * params.Clusters_X
 
     def calculate_total_computations(self):
@@ -367,6 +374,9 @@ class LayerParameters:
             raise ValueError("Can't fit model, kernel size must be adjusted.")
 
         # === MASKING PHASE 1: Handle non-aligned output width ===
+        # A kernel wider than PEs_Y spans used_Y_cluster cluster rows (one package). These rows
+        # compute the same output columns, so the output width is spread over packages, not rows.
+        packages_y = self.Y_Cluster_Packages
         self.needed_cluster_rows = math.ceil(self.psum_size_x / (clusters_x * pes_x))
         self.needed_clusters     = math.ceil(self.psum_size_x / pes_x)
         if self.different_kernels_per_calculation > 1 and "depthwise" not in self.layer_name:
@@ -375,20 +385,20 @@ class LayerParameters:
             # Weight, bias and psum read-out mapping rely on the same split.
             self.reserved_clusters = min(
                 clusters_x * self.needed_cluster_rows,
-                params.Clusters // self.used_Y_cluster // self.different_kernels_per_calculation,
+                self.available_X_Cluster_Packages // self.different_kernels_per_calculation,
             )
         else:
             self.reserved_clusters = self.needed_clusters + (self.needed_clusters % clusters_x)
-        if clusters_y >= self.needed_cluster_rows :
+        if packages_y >= self.needed_cluster_rows:
             total_x_slots = self.needed_clusters * pes_x
             self.psum_add_up = (total_x_slots - (self.output_shape[1] % total_x_slots)) % total_x_slots
             self.add_up = self.psum_add_up * self.strideX
             self.iact_x_add_up = self.iact_size_x + self.add_up
         else:
-            needed_cycles = math.ceil(self.needed_cluster_rows/clusters_y)
+            needed_cycles = math.ceil(self.needed_cluster_rows / packages_y)
             total_x_slots = pes_x * self.needed_clusters * needed_cycles
             self.psum_add_up = (total_x_slots - (self.psum_size_x % total_x_slots)) % total_x_slots
-            self.needed_clusters = clusters_x * clusters_y
+            self.needed_clusters = clusters_x * packages_y
             self.add_up = self.psum_add_up * self.strideX
             self.iact_x_add_up = pes_x * self.needed_clusters * needed_cycles * self.strideX
 
@@ -408,6 +418,7 @@ class LayerParameters:
                             (x_cluster * pes_x + (y_cluster // used_y_cl) * row_stride_x + x_pe)
                             < x_values_per_cycle
                             and (1 + y_pe + (y_cluster % used_y_cl) * pes_y) <= kernel_h_total
+                            and y_cluster // used_y_cl < packages_y
                         )
                         else 0
                         for x_pe in range(pes_x)
@@ -664,7 +675,7 @@ class LayerParameters:
 
     def calculate_used_refreshes(self, params):
         """Calculate total number of refresh cycles needed to execute this layer."""
-        pes_per_line = ((params.Clusters // self.used_Y_cluster) // self.different_kernels_per_calculation) * params.PEs_X
+        pes_per_line = (self.available_X_Cluster_Packages // self.different_kernels_per_calculation) * params.PEs_X
         spatial_refreshes = math.ceil(self.output_shape[2] * math.ceil(self.output_shape[1] / pes_per_line))
         filter_passes = math.ceil(math.ceil(self.filters / self.different_kernels_per_calculation) / self.used_psum_per_PE)
         self.Used_refreshes = math.ceil(self.iact_transmissions_pe * spatial_refreshes * filter_passes)
@@ -799,26 +810,41 @@ class LayerParameters:
 
         self._set_psum_pagu(params)
 
+    def _cluster_index(self, package, params):
+        """Index of the first cluster of a package; a package spans used_Y_cluster cluster rows."""
+        row, column = divmod(package, params.Clusters_X)
+        return row * self.used_Y_cluster * params.Clusters_X + column
+
     def _set_psum_pagu(self, params):
         """Read order of the psum buffer for conv layers (see _set_quantized_readout)."""
         channel_group = 4 if "depthwise" in self.layer_name and not self._wants_quantized_output(params) else 2
         max_channels = min(self.different_kernels_per_calculation, channel_group)
         self.psum_pagu_cs_limit[0] = max_channels - 1
         self.psum_pagu_cs_limit[1] = math.ceil(channel_group / max_channels) - 1
-        self.psum_pagu_cs_limit[2] = 0
-        self.psum_pagu_cs_limit[3] = self.needed_clusters - 1
+        # Clusters that are read one after the other. With kernels that span several cluster rows only
+        # the first row of a package holds results, so the PAGU needs a second loop to skip the others.
+        row_clusters = self.needed_clusters
+        if self.used_Y_cluster > 1 and self.needed_clusters > params.Clusters_X:
+            row_clusters = params.Clusters_X
+            if self.needed_clusters % row_clusters and (self.next_layers or self._wants_quantized_output(params)):
+                raise ValueError(
+                    f"Layer '{self.layer_name}': results of {self.needed_clusters} cluster packages cannot be read for "
+                    f"the next layer or quantized output, the number must be a multiple of CLUSTER_COLUMNS={row_clusters}."
+                )
+        self.psum_pagu_cs_limit[2] = row_clusters - 1
+        self.psum_pagu_cs_limit[3] = math.ceil(self.needed_clusters / row_clusters) - 1
         self.psum_pagu_cs_limit[4] = self.iact_x_line_repetitions * self.psum_size_y - 1
         self.psum_pagu_cs_limit[5] = math.floor(self.different_kernels_per_calculation / max_channels) - 1
 
         if self.different_kernels_per_calculation == 1:
             self.psum_pagu_cs_inc[0] = 0
         else:
-            self.psum_pagu_cs_inc[0] = self.reserved_clusters
+            self.psum_pagu_cs_inc[0] = self._cluster_index(self.reserved_clusters, params)
         self.psum_pagu_cs_inc[1] = 0
-        self.psum_pagu_cs_inc[2] = 0
-        self.psum_pagu_cs_inc[3] = 1
+        self.psum_pagu_cs_inc[2] = 1
+        self.psum_pagu_cs_inc[3] = self._cluster_index(row_clusters, params)
         self.psum_pagu_cs_inc[4] = 0
-        self.psum_pagu_cs_inc[5] = max_channels * self.reserved_clusters
+        self.psum_pagu_cs_inc[5] = self._cluster_index(max_channels * self.reserved_clusters, params)
 
         self.compact_and_pad_in_place(self.psum_pagu_cs_limit, self.psum_pagu_cs_inc)
 
@@ -1028,7 +1054,7 @@ class LayerParameters:
 
         full_temp = self.needed_Iact_writes * self.channel_div_trans
         dilation_pes = (self.kernel_shape[0] - self.strideX) - (
-            (math.floor(params.Clusters / self.used_Y_cluster) - 1) * params.NUM_GLB_PSUM * self.strideX
+            (self.available_X_Cluster_Packages - 1) * params.NUM_GLB_PSUM * self.strideX
         )
         dilation_pes = max(0, dilation_pes) if is_depthwise else math.ceil(max(0, dilation_pes) / params.NUM_GLB_IACT)
         less_temp = full_temp - (dilation_pes * self.channel_div_trans)

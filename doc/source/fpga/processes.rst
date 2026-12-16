@@ -22,9 +22,7 @@ Manages the iteration counters used in ``WAIT_FOR_RESULTS`` / ``RECEIVE_PSUMS_TO
   iact delivery (detected when ``iact_ready_o_oep_w != all-ones`` and
   ``single_iteration == 0``)
 - **``current_cycle``**: increments on each ``single_iteration3`` pulse
-- **``iact_router_counter``**: increments after each channel batch finishes; wraps at
-  ``needed_y_cls_reg``
-- **``iact_cycle_count``**: increments when both channel and row counters wrap; tracks
+- **``iact_cycle_count``**: increments when the channel counter wraps; tracks
   which weight-reuse iteration we are on
 - Reset all counters when ``fsm_current_state == GET_PARAMETERS`` or ``reset_cycle``
   asserted
@@ -99,11 +97,9 @@ Manages ``router_mode_iact``, ``router_mode_wght``, ``router_mode_psum``, and
 - **During** ``GET_ROUTER_CONFIG``: unpacks DMA words into the three router mode registers
 - **On** ``compute_reg``: sets ``psum_choose_i_reg`` based on ``needed_y_cls_reg`` (which
   cluster rows receive psum enables)
-- **During** ``WAIT_FOR_RESULTS`` / ``RECEIVE_PSUMS_TO_IACT``: on each
-  ``single_iteration3`` pulse, updates ``router_mode_iact`` to advance the iact source
-  one row down the cluster array (for the case where data flows through multiple rows),
-  and updates ``router_mode_psum`` bit[2] (storage-accumulate flag) rotating through the
-  cluster rows
+- The router modes stay constant while a layer is computed. A kernel with more columns
+  than PE rows spans ``needed_y_cls_reg`` cluster rows: the iacts enter at the first of
+  them and are passed down, the psums are accumulated upwards and leave at the first row
 
 Process 8: PSUM FSM (lines 2181–2731)
 --------------------------------------

@@ -379,18 +379,20 @@ class DWMapper(LayerMapper):
             return [0] if params.SERIAL else [[[[] for _ in range(num_glb_iact)]]]
 
         used_y = int(layer_params.used_Y_cluster)
+        # Rows that do not fill a whole package are unused: switched off, so that they report ready.
+        used_rows = used_y * int(layer_params.Y_Cluster_Packages)
         multi_pe_y = int(layer_params.used_PEs_Y) > 1
 
         if params.SERIAL:
             flat_values = []
             for cl_y in range(clusters_y):
-                val = self._iact_router_code(cl_y, used_y, multi_pe_y)
+                val = self._iact_router_code(cl_y, used_y, multi_pe_y) if cl_y < used_rows else 0
                 flat_values.extend([val] * (clusters_x * num_glb_iact))
             return self._pack_router_values(flat_values, params.DMA_BITWIDTH, params.Iact_Router_Bits)
 
         storage = [[[0] * num_glb_iact for _ in range(clusters_y)] for _ in range(clusters_x)]
         for cl_y in range(clusters_y):
-            val = self._iact_router_code(cl_y, used_y, multi_pe_y)
+            val = self._iact_router_code(cl_y, used_y, multi_pe_y) if cl_y < used_rows else 0
             row_vals = [val] * num_glb_iact
             for cl_x in range(clusters_x):
                 storage[cl_x][cl_y] = row_vals.copy()

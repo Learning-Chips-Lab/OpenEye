@@ -167,7 +167,8 @@ class PsumStreamMapper(object):
         order = []
         for cluster in reversed(range(int(self.params.Clusters))):
             package = cluster // clusters_x // rows_per_package * clusters_x + cluster % clusters_x
-            order.append(min(package // reserved, kernels))
+            is_used = package < self.layer_params.available_X_Cluster_Packages
+            order.append(min(package // reserved, kernels) if is_used else kernels)
         groups = math.ceil(len(biases) / kernels)
         padded = np.zeros((groups, kernels + 1), dtype=np.int64)  # last column: unused clusters
         padded[:, :kernels].flat[: len(biases)] = biases

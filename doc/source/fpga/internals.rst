@@ -164,9 +164,6 @@ Cycle Tracking Registers
    * - ``iact_cycle_count[15:0]``
      - reg
      - Sub-counter tracking weight cycling period
-   * - ``iact_router_counter[3:0]``
-     - reg
-     - Counts cluster-row sweeps per iact push
    * - ``single_iteration``
      - reg
      - Flag: currently in the "active part" of one iact delivery
@@ -461,9 +458,6 @@ PSUM FSM State and Counters
    * - ``finished_cycles_psum[19:0]``
      - reg
      - Total psum output iterations done
-   * - ``psum_router_set_reg``
-     - reg
-     - Tracks whether psum router is configured
    * - ``iact_channel_counter_reg[7:0]``
      - reg
      - Channel counter for psum router update
@@ -537,9 +531,6 @@ Router Mode Registers
    * - ``router_mode_iact[CLUSTERS×NUM_GLB_IACT×ROUTER_MODES_IACT-1:0]``
      - reg
      - 6-bit config per iact router
-   * - ``router_mode_iact_storage[…]``
-     - reg
-     - Saved initial iact router config (for restoration after row sweep)
    * - ``router_mode_wght[CLUSTERS×NUM_GLB_WGHT×ROUTER_MODES_WGHT-1:0]``
      - reg
      - 1-bit config per weight router

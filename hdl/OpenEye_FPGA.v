@@ -532,8 +532,6 @@ reg [1023:0] fst_path;
   wire unsigned [ 3:0] iact_x_per_cluster;
   wire unsigned [11:0] iact_x_add_up;
 
-  reg [$clog2(CLUSTER_ROWS+1)-1:0] iact_router_counter; // Counts how many cluster-row sweeps have been performed within the current iact delivery; wraps at needed_y_cls_reg.
-
   // -----------------------------------------------------------------------
   // Iact Double-Buffer Cell Arrays
   // These per-cell register arrays drive the 32 RAM_SP instances in BUFFER_A.
@@ -624,11 +622,7 @@ reg [1023:0] fst_path;
   wire [ROUTER_MODES_IACT*CLUSTERS*NUM_GLB_IACT-1:0] router_mode_iact; // Iact router configuration; bit layout: [cc*CLUSTER_ROWS*NUM_GLB_IACT*6 + cr*NUM_GLB_IACT*6 + g*6 +: 6].
   wire [ROUTER_MODES_WGHT*CLUSTERS*NUM_GLB_WGHT-1:0] router_mode_wght; // Weight router configuration (1 bit per GLB: 0=pass, 1=source).
   wire [ROUTER_MODES_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] router_mode_psum; // Psum router configuration; bit [2] selects storage-accumulate mode per GLB.
-  wire [ROUTER_MODES_IACT*CLUSTERS*NUM_GLB_IACT-1:0] router_mode_iact_storage; // Saved iact router vector from router_configurator.
-  wire [7:0] storage_cycles_router;      // Psum router shift cycle counter from router_configurator.
-  wire first_cycle;                      // First compute iteration flag from router_configurator.
   wire [CLUSTERS*NUM_GLB_PSUM-1:0] psum_choose_i_reg;         // Source-select bus for psum routing (from router_configurator).
-  wire [7:0] iact_channels_counter_psum_router; // Local channel counter copy from router_configurator.
 
   // Weight data path: wght_buffer read data flows directly to OpenEye_Parallel.
   wire [TRANS_BITWIDTH_WGHT*CLUSTERS*NUM_GLB_WGHT-1:0] wght_data_i_w;
@@ -739,7 +733,6 @@ reg [1023:0] fst_path;
   // Key signals updated here:
   //   current_cycle     - total iact delivery iterations done; compared to needed_cycles.
   //   iact_cycle_count  - sub-counter tracking the weight-reuse period.
-  //   iact_router_counter - counts cluster-row sweeps within one iact batch.
   //   single_iteration  - level flag: high while iact delivery is in progress.
   //   single_iteration3 - single-cycle pulse on delivery start; triggers increments.
   //
@@ -750,7 +743,6 @@ reg [1023:0] fst_path;
     if (!rst_n) begin
       current_cycle       <= 0;
       iact_cycle_count    <= 0;
-      iact_router_counter <= 0;
       single_iteration    <= 0;
       single_iteration2   <= 0;
       single_iteration3   <= 0;
@@ -762,12 +754,10 @@ reg [1023:0] fst_path;
             single_iteration  <= 1;
             single_iteration3 <= 1;
             if (iact_channels_counter == iact_channel_max_cycles -1) begin
-              //if (iact_router_counter == needed_y_cls_reg - 1) begin
               iact_cycle_count <= iact_cycle_count + 1;
               if (!fully_connected_layer && (iact_cycle_count == {{8 {1'd0}},needed_wght_cycles} - 1)) begin
                 iact_cycle_count <= 0;
               end
-              //end
             end
           end
         end else begin
@@ -777,12 +767,6 @@ reg [1023:0] fst_path;
       if (fsm_current_state == WAIT_FOR_RESULTS | fsm_current_state == RECEIVE_PSUMS_TO_IACT) begin
         if (single_iteration3) begin
           current_cycle <= current_cycle + 1;
-          if (iact_channels_counter == iact_channel_max_cycles -1) begin
-            iact_router_counter <= iact_router_counter + 1;
-            if (iact_router_counter == needed_y_cls_reg - 1) begin
-              iact_router_counter  <= 0;
-            end
-          end
         end
       end
       if ((RECEIVE_PSUMS_TO_IACT == fsm_current_state) | (fsm_current_state == WAIT_FOR_RESULTS)) begin
@@ -792,7 +776,6 @@ reg [1023:0] fst_path;
         reset_cycle) begin
         current_cycle       <= 0;
         iact_cycle_count    <= 0;
-        iact_router_counter <= 0;
         single_iteration    <= 0;
         single_iteration3   <= 0;
       end
@@ -947,7 +930,7 @@ reg [1023:0] fst_path;
         if (fully_connected_layer) begin
           iact_converter_x <= iact_converter_x + (NUM_GLB_WGHT * iact_channels_per_pe >> 1);
         end else begin
-          if (((((iact_converter_x + (CLUSTER_COLUMNS * iact_x_per_cluster)) * iact_x_line_repetitions) >= iact_x_add_up * needed_y_cls_reg))) begin
+          if (((((iact_converter_x + (CLUSTER_COLUMNS * iact_x_per_cluster)) * iact_x_line_repetitions) >= iact_x_add_up))) begin
             iact_converter_x <= 0;
             //if (((iact_converter_x + iact_x_per_cluster) >= iact_x_add_up) & (kernels_per_calc != 1) & (iact_x_per_cluster < iact_x_add_up)) begin
             //  iact_converter_x <= iact_x_per_cluster;
@@ -958,18 +941,26 @@ reg [1023:0] fst_path;
               fsm_iact_params_y_line <= fsm_iact_params_y_line + 1;
               if (fsm_iact_params_y_line == y_lines_per_calc - 1) begin
                 fsm_iact_params_y_line <= 0;
-                fsm_row_offset         <= 0;
-                if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
-                  iact_converter_c <= iact_converter_c + 1;
+                if (fsm_row_offset != NUM_GLB_WGHT * (needed_y_cls_reg - 1)) begin
+                  // A kernel with more columns than PE rows spans several cluster rows.
+                  // The next row of every group gets the same x positions with its own offset.
+                  fsm_row        <= fsm_row_temp + 1;
+                  fsm_row_temp   <= fsm_row_temp + 1;
+                  fsm_row_offset <= fsm_row_offset + NUM_GLB_WGHT;
                 end else begin
-                  fsm_iact_params <= 0;
-                end
-                if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
-                  fsm_iact_params <= 0;
-                end
-                fsm_row <= 0;
-                if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
-                  iact_converter_c <= iact_converter_c + iact_channels_per_pe;
+                  fsm_row_offset         <= 0;
+                  if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
+                    iact_converter_c <= iact_converter_c + 1;
+                  end else begin
+                    fsm_iact_params <= 0;
+                  end
+                  if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
+                    fsm_iact_params <= 0;
+                  end
+                  fsm_row <= 0;
+                  if ((GET_WGHT == fsm_current_state) | (GET_IACT == fsm_current_state)) begin
+                    iact_converter_c <= iact_converter_c + iact_channels_per_pe;
+                  end
                 end
               end
               
@@ -1232,7 +1223,6 @@ end
                 if (!fully_connected_layer && (iact_cycle_count == {{8 {1'd0}},needed_wght_cycles} - 1)) begin
                   wght_buffer_rd_addr <= wght_buffer_rd_addr;
                   wght_buffer_rd_addr_storage <= wght_buffer_rd_addr;
-                  //if (iact_router_counter == needed_y_cls_reg - 1) begin #Fix later, will be used at a later stage of kernel_size > PE_Y
                   wght_buffer_rd_addr         <= 0;
                   wght_buffer_rd_addr_storage <= 0;
                 end
@@ -1386,7 +1376,6 @@ end
   //assign debug_fsm_psum_state = fsm_psum_current_state; // Expose PSUM state on debug port.
 
   reg        psum_transmitted;           // Handshake flag: 1 once psum_ready_o from OpenEye_Parallel confirms receipt.
-  reg        psum_router_set_reg;        // High once psum router modes have been updated for the output phase.
   reg        start_new_cycle;            // Single-cycle pulse: triggers a new compute iteration (transitions PSUM_IDLE→WAIT_TO_SEND_READY_SIGNAL).
 
   // --- PSUM FSM cluster sweep pointers ---
@@ -2446,7 +2435,6 @@ end
       .needed_wght_cycles(needed_wght_cycles),
       .needed_y_cls_reg(needed_y_cls_reg),
       .needed_psum_storage_cycles_reg(needed_psum_storage_cycles_reg),
-      .iact_channel_max_cycles(iact_channel_max_cycles),
       .iact_channels_per_pe_next_layer(iact_channels_per_pe_next_layer),
       .filters(filters),
       .psum_x_with_add_up(iact_x_add_up),
@@ -2486,7 +2474,6 @@ end
       .fsm_psum_current_state(fsm_psum_current_state),
       .fsm_psum_cycle(fsm_psum_cycle),
       .psum_transmitted(psum_transmitted),
-      .psum_router_set_reg(psum_router_set_reg),
       .start_new_cycle(start_new_cycle),
       .psum_cnt(psum_cnt),
       .current_filter(current_filter),
@@ -2915,8 +2902,7 @@ end
         .FSM_CEIL_IACT_RTR_CCLS(FSM_CEIL_IACT_RTR_CCLS),
         .FSM_CEIL_WGHT_RTR_CCLS(FSM_CEIL_WGHT_RTR_CCLS),
         .FSM_CEIL_PSUM_RTR_CCLS(FSM_CEIL_PSUM_RTR_CCLS),
-        .FSM_PSUM_RTR_CCLS_C   (FSM_PSUM_RTR_CCLS_C),
-        .CHANNEL_CYCLE_WIDTH    (CHANNEL_CYCLE_WIDTH)
+        .FSM_PSUM_RTR_CCLS_C   (FSM_PSUM_RTR_CCLS_C)
     ) router_configurator_inst (
         .clk_i                        (clk_i),
         .rst_n                        (rst_n),
@@ -2927,20 +2913,11 @@ end
         .enable_dma_i_reg_i           (enable_dma_i_reg),
         .fsm_cycle_i                  (fsm_cycle),
         .data_dma_i_reg_i             (data_dma_i_reg),
-        .single_iteration3_i          (single_iteration3),
-        .iact_channels_counter_i      (iact_channels_counter),
-        .iact_channel_max_cycles_i    (iact_channel_max_cycles),
-        .iact_router_counter_i        (iact_router_counter),
-        .needed_psum_storage_cycles_i (needed_psum_storage_cycles_reg),
         .reset_cycle_i                (reset_cycle),
         .router_mode_iact_o           (router_mode_iact),
         .router_mode_wght_o           (router_mode_wght),
         .router_mode_psum_o           (router_mode_psum),
-        .router_mode_iact_storage_o   (router_mode_iact_storage),
-        .storage_cycles_router_o      (storage_cycles_router),
-        .first_cycle_o                (first_cycle),
-        .psum_choose_i_reg_o          (psum_choose_i_reg),
-        .iact_channels_counter_psum_router_o(iact_channels_counter_psum_router)
+        .psum_choose_i_reg_o          (psum_choose_i_reg)
     );
 
     // -------------------------------------------------------------------

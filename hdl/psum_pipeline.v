@@ -57,7 +57,6 @@ module psum_pipeline #(
     input wire [7:0] needed_wght_cycles,
     input wire [$clog2(CLUSTER_ROWS+1)-1:0] needed_y_cls_reg,
     input wire [7:0] needed_psum_storage_cycles_reg,
-    input wire [CHANNEL_CYCLE_WIDTH-1:0] iact_channel_max_cycles,
     input wire [3:0] iact_channels_per_pe_next_layer,
     input wire [5:0] filters,
     input wire [11:0] psum_x_with_add_up,
@@ -117,7 +116,6 @@ module psum_pipeline #(
     output reg [3:0] fsm_psum_current_state,
     output reg [CYCLE_WIDTH-1:0] fsm_psum_cycle,
     output reg psum_transmitted,
-    output reg psum_router_set_reg,
     output reg start_new_cycle,
     output reg [BUFFER_WIDTH-1:0] psum_cnt,
     output reg [7:0] current_filter
@@ -159,7 +157,6 @@ module psum_pipeline #(
   reg [BUFFER_WIDTH-1:0] psum_cycle_addr_2;
   reg [BUFFER_WIDTH-1:0] psum_cycle_addr_3;
   reg [BUFFER_WIDTH-1:0] psum_cycle_addr_4;
-  reg [7:0] iact_channel_counter_reg;
   reg [CYCLE_WIDTH-1:0] finished_cycles_psum;
   reg [BUFFER_WIDTH-1:0] psum_buffer_addr_storage;
   // Tiling: a transmission may hold only some filter sets. After its last set the
@@ -304,8 +301,6 @@ module psum_pipeline #(
       psum_enable_i_reg           <= 0;
       psum_ready_i_reg            <= 0;
       storage_cycles              <= 0;
-      psum_router_set_reg         <= 1;
-      iact_channel_counter_reg    <= 0;
       results_ready               = 0;
       psum_cnt                    <= 0;
       start_new_cycle             <= 0;
@@ -481,7 +476,9 @@ module psum_pipeline #(
             fsm_psum_cycle <= fsm_psum_cycle + 1;
           end
           psum_buffer_en_r <= {(((NUM_GLB_PSUM*CLUSTERS)+1)/2){1'd1}};
-          if (fsm_psum_cycle == 4) begin
+          // OpenEye_Parallel starts the next pass after psum_transmitted was high for
+          // 2 * needed_y_cls cycles, so wait as long before looking at the PEs again.
+          if (fsm_psum_cycle == (needed_y_cls_reg << 1) + 2) begin
             fsm_psum_cycle         <= 0;
             psum_ready_i_reg       <= {(NUM_GLB_PSUM*CLUSTER_ROWS*CLUSTER_COLUMNS){1'd1}};
             fsm_psum_last_state    <= WAIT_TO_SEND_READY_SIGNAL;
@@ -583,7 +580,6 @@ module psum_pipeline #(
             end
           end
           if (results_ready) begin
-            psum_router_set_reg <= 0;
             fsm_psum_cycle      <= fsm_psum_cycle + 1;
           end
           if (fsm_psum_cycle == filters) begin
@@ -605,16 +601,6 @@ module psum_pipeline #(
               psum_enable_i_reg      <= 0;
             end else begin
               finished_cycles_psum <= finished_cycles_psum + 1;
-              if ((needed_y_cls_reg >= 2) & !psum_router_set_reg) begin
-                psum_router_set_reg      <= 1;
-                iact_channel_counter_reg <= iact_channel_counter_reg + 1;
-                if ((iact_channel_counter_reg == iact_channel_max_cycles - 1)) begin
-                  iact_channel_counter_reg <= 0;
-                  if (storage_cycles == (needed_psum_storage_cycles_reg - 1)) begin
-                    storage_cycles <= 0;
-                  end
-                end
-              end
               fsm_psum_last_state    <= PSUM_GET_RESULTS;
               fsm_psum_current_state <= WAIT_TO_SEND_READY_SIGNAL;
               psum_buffer_en_w       <= 0;
@@ -977,8 +963,6 @@ module psum_pipeline #(
         fsm_psum_current_state      <= PSUM_IDLE;
         fsm_psum_cycle              <= 0;
         storage_cycles              <= 0;
-        psum_router_set_reg         <= 1;
-        iact_channel_counter_reg    <= 0;
         results_ready               = 0;
         psum_cnt                    <= 0;
         start_new_cycle             <= 0;

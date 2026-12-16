@@ -617,9 +617,8 @@ class ConvWghtStreamMapper(WghtStreamMapper):
             cluster_package = params.Clusters_X * (cl_y // layer_params.used_Y_cluster) + cl_x
             channel_offset_in_calculation = int(cluster_package // layer_params.reserved_clusters)
         else:
-            amount_of_used_clusters = params.Clusters_X * math.ceil(
-                (layer_params.used_Y_cluster * math.ceil(layer_params.iact_x_add_up / layer_params.strideX))
-                / (params.Clusters_X * params.PEs_X)
+            amount_of_used_clusters = params.Clusters_X * layer_params.used_Y_cluster * math.ceil(
+                math.ceil(layer_params.iact_x_add_up / layer_params.strideX) / (params.Clusters_X * params.PEs_X)
             )
             channel_offset_in_calculation = int((params.Clusters_X * cl_y + cl_x) // amount_of_used_clusters)
         start_current_repetition += channel_offset_in_calculation

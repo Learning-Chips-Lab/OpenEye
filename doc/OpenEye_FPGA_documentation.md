@@ -407,7 +407,6 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 |---|---|---|
 | `current_cycle[19:0]` | reg | Counts iact delivery iterations during `WAIT_FOR_RESULTS` |
 | `iact_cycle_count[15:0]` | reg | Sub-counter tracking weight cycling period |
-| `iact_router_counter[3:0]` | reg | Counts cluster-row sweeps per iact push |
 | `single_iteration` | reg | Flag: currently in the "active part" of one iact delivery |
 | `single_iteration2` | reg | Delayed version of `single_iteration` (for edge detection) |
 | `single_iteration3` | reg | Single-cycle pulse: first cycle of active iact delivery |
@@ -514,7 +513,6 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `psum_cnt[BUFFER_WIDTH-1:0]` | reg | Total psum words per output pass |
 | `start_new_cycle` | reg | Trigger next computation cycle |
 | `finished_cycles_psum[19:0]` | reg | Total psum output iterations done |
-| `psum_router_set_reg` | reg | Tracks whether psum router is configured |
 | `iact_channel_counter_reg[7:0]` | reg | Channel counter for psum router update |
 | `last_data` / `last_data_reg` / `last_data_o` | reg | Last-data signaling chain |
 
@@ -769,7 +767,6 @@ Registers `data_dma_i` and `enable_dma_i` into `data_dma_i_reg` / `enable_dma_i_
 Manages the iteration counters used in `WAIT_FOR_RESULTS` / `RECEIVE_PSUMS_TO_IACT`:
 - **`single_iteration3`**: single-cycle pulse that fires on the first clock of each new iact delivery (detected when `iact_ready_o_oep_w != all-ones` and `single_iteration == 0`)
 - **`current_cycle`**: increments on each `single_iteration3` pulse
-- **`iact_router_counter`**: increments after each channel batch finishes; wraps at `needed_y_cls_reg`
 - **`iact_cycle_count`**: increments when both channel and row counters wrap; tracks which weight-reuse iteration we are on
 - Reset all counters when `fsm_current_state == GET_PARAMETERS` or `reset_cycle` asserted
 
@@ -824,7 +821,7 @@ The main case-statement FSM described fully in Section 6 above. Drives all loadi
 Manages `router_mode_iact`, `router_mode_wght`, `router_mode_psum`, and `psum_choose_i_reg`:
 - **During `GET_ROUTER_CONFIG`**: unpacks DMA words into the three router mode registers
 - **On `compute_reg`**: sets `psum_choose_i_reg` based on `needed_y_cls_reg` (which cluster rows receive psum enables)
-- **During `WAIT_FOR_RESULTS` / `RECEIVE_PSUMS_TO_IACT`**: on each `single_iteration3` pulse, updates `router_mode_iact` to advance the iact source one row down the cluster array (for the case where data flows through multiple rows), and updates `router_mode_psum` bit[2] (storage-accumulate flag) rotating through the cluster rows
+- The router modes stay constant while a layer is computed. A kernel with more columns than PE rows spans `needed_y_cls_reg` cluster rows: the iacts enter at the first of them and are passed down, the psums are accumulated upwards and leave at the first row
 
 ---
 

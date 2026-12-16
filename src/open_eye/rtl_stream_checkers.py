@@ -147,16 +147,18 @@ async def _compare_stream_spatial(
         dut._log.info("Output Stream started")
         used_clusters_per_calc = math.ceil(layer_parameters.iact_size_x / 4) * 4
         values_per_transmission = math.ceil(
-            layer_parameters.different_kernels_per_calculation * used_clusters_per_calc / 2
+            layer_parameters.different_kernels_per_calculation * used_clusters_per_calc / words
         )
-        transmissions_per_cycle = (oep.Clusters_Y * oep.Clusters_X * oep.PEs_X) // 2
-        # All clusters are sent in order. With several kernels per pass each kernel
-        # owns reserved_clusters of them; clusters beyond the output width repeat
+        words_per_cluster_row = oep.Clusters_X * oep.PEs_X // words
+        transmissions_per_cycle = oep.Clusters_Y * words_per_cluster_row
+        # All clusters are sent in order. A kernel wider than PEs_Y spans several cluster rows
+        # (one package), its results are in the first of them. With several kernels per pass each
+        # kernel owns reserved_clusters of the packages; packages beyond the output width repeat
         # x positions and are skipped.
+        rows_per_package = int(layer_parameters.used_Y_cluster)
+        used_rows = rows_per_package * int(layer_parameters.Y_Cluster_Packages)
         kernels = int(layer_parameters.different_kernels_per_calculation)
-        split_kernels = (
-            kernels > 1 and layer_parameters.used_Y_cluster == 1 and "depthwise" not in layer_parameters.layer_name
-        )
+        split_kernels = kernels > 1 and "depthwise" not in layer_parameters.layer_name
         words_per_kernel = layer_parameters.reserved_clusters * oep.PEs_X // words if split_kernels else 0
         current_cycle = 0
         read_data = 1
@@ -178,13 +180,16 @@ async def _compare_stream_spatial(
                 if debug_enabled:
                     txt_file.write(format(dma_word, f"0{oep.DMA_BITWIDTH}b") + "\n")
 
-                if split_kernels:
+                cluster_row, word = divmod(current_cycle, words_per_cluster_row)
+                word += cluster_row // rows_per_package * words_per_cluster_row
+                if cluster_row % rows_per_package or cluster_row >= used_rows:
+                    used_word = False
+                elif split_kernels:
                     used_word = (
-                        current_cycle < kernels * words_per_kernel
-                        and (current_cycle % words_per_kernel) * words < x_wrap_limit
+                        word < kernels * words_per_kernel and (word % words_per_kernel) * words < x_wrap_limit
                     )
                 else:
-                    used_word = current_cycle < values_per_transmission
+                    used_word = word < values_per_transmission
 
                 if used_word:
                     for i in range(words):
