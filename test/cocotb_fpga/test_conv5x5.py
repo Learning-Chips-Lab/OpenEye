@@ -81,6 +81,46 @@ def test_conv5x5(tmp_path, columns, layer, size_x, size_y, filters, channels, se
     )
 
 
+@pytest.mark.parametrize("columns", [1, 2])
+@pytest.mark.parametrize("layer,size_x,size_y,settings", [
+    (SINGLE, 8, 8, {}),
+    (SINGLE, 13, 7, {}),
+    (SINGLE, 12, 8, {"QUANTIZE_OUTPUT": 1, "OPENEYE_VARY_QUANT": 1}),
+    (STACK, 16, 16, {}),
+    (POOL, 24, 16, {}),
+])
+def test_conv5x5_stride2(tmp_path, columns, layer, size_x, size_y, settings):
+    """The psum buffer is read in whole packages; the columns beyond the output width must be dropped."""
+    _make_run(
+        tmp_path,
+        LAYER=layer,
+        CLUSTER_COLUMNS=columns,
+        CLUSTER_ROWS=2,
+        STRIDE=2,
+        INPUT_SIZE_X=size_x,
+        INPUT_SIZE_Y=size_y,
+        NUM_FILTERS=8,
+        INPUT_CHANNELS=4,
+        **settings,
+    )
+
+
+@pytest.mark.parametrize("stride,size_x", [(1, 12), (2, 24)])
+def test_conv5x5_odd_number_of_packages(tmp_path, stride, size_x):
+    """12 output columns need three packages on 2x4; the read-out covers four (16 columns)."""
+    _make_run(
+        tmp_path,
+        LAYER=POOL,
+        CLUSTER_COLUMNS=2,
+        CLUSTER_ROWS=4,
+        STRIDE=stride,
+        INPUT_SIZE_X=size_x,
+        INPUT_SIZE_Y=8 * stride,
+        NUM_FILTERS=8,
+        INPUT_CHANNELS=4,
+    )
+
+
 def test_conv5x5_four_cluster_rows(tmp_path):
     """Two groups of two cluster rows: the read-out must skip the second row of each group."""
     _make_run(

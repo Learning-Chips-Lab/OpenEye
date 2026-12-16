@@ -46,8 +46,12 @@ and remain stable during computation:
      - SPad address lengths
    * - ``kernel_size[3:0]``
      - Kernel spatial size
-   * - ``stride_x_reg[2:0]``, ``stride_y_reg[2:0]``
-     - Convolution strides
+   * - ``stride_x[2:0]``
+     - Convolution stride in x
+   * - ``iact_last_x[11:0]``, ``iact_last_y[8:0]``
+     - Last column / row of the iact sweep in ``CONVERT_IACT``, padding included
+   * - ``psum_x_add_up[11:0]``
+     - Columns read from the psum buffer per output row; those beyond ``psum_size_x`` are dropped
    * - ``skipIact_reg``, ``skipWght_reg``, ``skipPsum_reg``
      - Phase-skip flags
    * - ``wght_cycles_reg[7:0]``

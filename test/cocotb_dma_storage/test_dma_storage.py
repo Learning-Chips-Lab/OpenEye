@@ -23,7 +23,7 @@ FEATURES_ON = {
 FEATURES_OFF = FEATURES_ON | {
     "BRANCHES": "1", "STRIDE_ENABLED": "0", "DEPTHWISE_ENABLED": "0", "MAX_POOLING": "0",
 }
-OPTIONAL = {"stride_x", "stride_y", "dw_mode", "max_pooling", "choose_iact_buffer_output",
+OPTIONAL = {"stride_x", "dw_mode", "max_pooling", "choose_iact_buffer_output",
             "choose_iact_buffer_input", "concat_limit"}
 
 
@@ -113,7 +113,7 @@ def test_disabled_registers(monkeypatch):
     from open_eye import generator
 
     set_configuration(monkeypatch, FEATURES_OFF, 64)
-    generator.pack_registers({"stride_x": 1, "stride_y": 1, "dw_mode": 0, "concat_limit": 0}, REGMAP_DIR)
+    generator.pack_registers({"stride_x": 1, "dw_mode": 0, "concat_limit": 0}, REGMAP_DIR)
     for name, value in (("stride_x", 2), ("dw_mode", 1), ("max_pooling", 1), ("concat_limit", 7)):
         with pytest.raises(ValueError, match=name):
             generator.pack_registers({name: value}, REGMAP_DIR)

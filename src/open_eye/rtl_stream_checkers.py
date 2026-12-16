@@ -145,7 +145,9 @@ async def _compare_stream_spatial(
     else:
         words = oep.DMA_BITWIDTH // 32
         dut._log.info("Output Stream started")
-        used_clusters_per_calc = math.ceil(layer_parameters.iact_size_x / 4) * 4
+        # Sizes of the result: with a stride they are smaller than the sizes of the input.
+        rows = math.ceil(layer_parameters.iact_size_y / layer_parameters.strideY)
+        used_clusters_per_calc = math.ceil(layer_parameters.iact_size_x / layer_parameters.strideX / 4) * 4
         values_per_transmission = math.ceil(
             layer_parameters.different_kernels_per_calculation * used_clusters_per_calc / words
         )
@@ -164,7 +166,7 @@ async def _compare_stream_spatial(
         read_data = 1
         chance = 100
         x_repetitions = layer_parameters.iact_x_line_repetitions
-        x_block_width = layer_parameters.iact_x_add_up // max(x_repetitions, 1)
+        x_block_width = x_wrap_limit // max(x_repetitions, 1)
         x_block_base = 0
         while dut.enable_dma_o.value == 1:
             if read_data:
@@ -207,11 +209,11 @@ async def _compare_stream_spatial(
                                 f = 0
                                 x_block_base += x_block_width
                                 x = x_block_base
-                                if x_block_base >= layer_parameters.iact_x_add_up:
+                                if x_block_base >= x_wrap_limit:
                                     x_block_base = 0
                                     x = 0
                                     y += 1
-                                    if y >= layer_parameters.iact_size_y:
+                                    if y >= rows:
                                         y = 0
                     else:
                         if x >= x_wrap_limit:
@@ -220,7 +222,7 @@ async def _compare_stream_spatial(
                             if f == layer_parameters.filter_slots:
                                 f = 0
                                 y += 1
-                                if y >= layer_parameters.iact_size_y:
+                                if y >= rows:
                                     y = 0
                 else:
                     if debug_enabled:
@@ -283,7 +285,7 @@ async def compare_stream_Conv(
         login_level,
         output_order,
         rel_layers,
-        x_wrap_limit=layer_parameters.iact_x_add_up,
+        x_wrap_limit=math.ceil(layer_parameters.iact_x_add_up / layer_parameters.strideX),
     )
 
 
@@ -303,7 +305,7 @@ async def compare_stream_Dw(
         login_level,
         output_order,
         rel_layers,
-        x_wrap_limit=layer_parameters.iact_size_x,
+        x_wrap_limit=math.ceil(layer_parameters.iact_size_x / layer_parameters.strideX),
     )
 
 

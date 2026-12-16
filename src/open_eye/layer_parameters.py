@@ -140,8 +140,13 @@ class LayerParameters:
         self.kernel_shape = []
         self.output_shape = []
         self.kernel_size = []
-        self.padding_x = 0
+        self.padding_x = 0  # zero columns/rows in front of the feature map
         self.padding_y = 0
+        self.kernel_offset_x = 0
+        self.kernel_offset_y = 0
+        self.psum_x_add_up = 0  # columns read from the psum buffer per output row, see _read_clusters
+        self.iact_last_x = 0  # last column/row of the iact sweep, padding included
+        self.iact_last_y = 0
         self.kernel_per_pe_cluster = 1
         self.used_channels = 1
         self.channel_repetition = 4
@@ -386,7 +391,8 @@ class LayerParameters:
             total_x_slots = self.needed_clusters * pes_x
             self.psum_add_up = (total_x_slots - (self.output_shape[1] % total_x_slots)) % total_x_slots
             self.add_up = self.psum_add_up * self.strideX
-            self.iact_x_add_up = self.iact_size_x + self.add_up
+            # Always a multiple of the stride, also if iact_size_x is none.
+            self.iact_x_add_up = (self.psum_size_x + self.psum_add_up) * self.strideX
         else:
             needed_cycles = math.ceil(self.needed_cluster_rows / packages_y)
             total_x_slots = pes_x * self.needed_clusters * needed_cycles
@@ -458,8 +464,10 @@ class LayerParameters:
         self.filters = getattr(layer, "filters", self.channels)
 
         if self.padding == "same":
-            self.padding_x = self.kernel_size[0] // 2
-            self.padding_y = self.kernel_size[1] // 2
+            self.padding_x = self._padding_before(self.iact_size_x, self.kernel_size[0], layer.strides[0])
+            self.padding_y = self._padding_before(self.iact_size_y, self.kernel_size[1], layer.strides[1])
+        # padding_y is 0 for later tiles, kernel_offset_y always belongs to the whole layer.
+        self.kernel_offset_x, self.kernel_offset_y = self.padding_x, self.padding_y
         self.strideX = layer.strides[0]
         self.strideY = layer.strides[1]
 
@@ -535,13 +543,16 @@ class LayerParameters:
         factor = 0.5 + 7.5 * ((f * 5) % 16) / 15
         return [int(factor * (1 << 16)) + f, shift + 16]
 
+    @staticmethod
+    def _padding_before(size, kernel, stride):
+        """Zeros in front of the feature map for padding "same": like Keras, the smaller half."""
+        return max((math.ceil(size / stride) - 1) * stride + kernel - size, 0) // 2
+
     def _wants_quantized_output(self, params):
         """Whether this layer sends its results to the host and does that quantized."""
         has_next = bool(self.rel_layers["Next_Layer"][self.layer_name])
         if not params.SERIAL or not (self.output_to_host if has_next else params.QUANTIZE_OUTPUT or self.max_pooling):
             return False
-        if max(self.strideX, self.strideY) > 1:
-            raise ValueError("QUANTIZE_OUTPUT is not supported for strides > 1 yet.")
         return True
 
     def _set_quantized_readout(self, params):
@@ -562,7 +573,7 @@ class LayerParameters:
         else:
             pairs = math.ceil(self.filters / 2)
             size_x, size_y = self.result_size()
-            self.quant_filter_cycles = 2 * self.needed_clusters * self.iact_x_line_repetitions * self.psum_size_y
+            self.quant_filter_cycles = 2 * self._read_clusters(params) * self.iact_x_line_repetitions * self.psum_size_y
             self.fsm_psum_limit = pairs * self.quant_filter_cycles + 11
             values = 2 * pairs * size_x * size_y
 
@@ -803,6 +814,12 @@ class LayerParameters:
 
         self._set_psum_pagu(params)
 
+    def _read_clusters(self, params):
+        """Cluster packages read from the psum buffer per output row and pass."""
+        if self.used_Y_cluster > 1 and self.needed_clusters > params.Clusters_X:
+            return math.ceil(self.needed_clusters / params.Clusters_X) * params.Clusters_X
+        return self.needed_clusters
+
     def _cluster_index(self, package, params):
         """Index of the first cluster of a package; a package spans used_Y_cluster cluster rows."""
         row, column = divmod(package, params.Clusters_X)
@@ -816,14 +833,10 @@ class LayerParameters:
         self.psum_pagu_cs_limit[1] = math.ceil(channel_group / max_channels) - 1
         # Clusters that are read one after the other. With kernels that span several cluster rows only
         # the first row of a package holds results, so the PAGU needs a second loop to skip the others.
+        # It always reads whole rows of packages, the hardware drops the columns beyond the output width.
         row_clusters = self.needed_clusters
         if self.used_Y_cluster > 1 and self.needed_clusters > params.Clusters_X:
             row_clusters = params.Clusters_X
-            if self.needed_clusters % row_clusters and (self.next_layers or self._wants_quantized_output(params)):
-                raise ValueError(
-                    f"Layer '{self.layer_name}': results of {self.needed_clusters} cluster packages cannot be read for "
-                    f"the next layer or quantized output, the number must be a multiple of CLUSTER_COLUMNS={row_clusters}."
-                )
         self.psum_pagu_cs_limit[2] = row_clusters - 1
         self.psum_pagu_cs_limit[3] = math.ceil(self.needed_clusters / row_clusters) - 1
         self.psum_pagu_cs_limit[4] = self.iact_x_line_repetitions * self.psum_size_y - 1
@@ -847,7 +860,7 @@ class LayerParameters:
         self.psum_pagu_loop_limit[1] = math.ceil(channel_group / max_channels) - 1
         self.psum_pagu_addr_inc[1] = 1
 
-        self.psum_pagu_loop_limit[2] = self.needed_clusters - 1
+        self.psum_pagu_loop_limit[2] = self._read_clusters(params) - 1
         self.psum_pagu_addr_inc[2] = 0
 
         self.psum_pagu_loop_limit[3] = self.iact_x_line_repetitions * self.psum_size_y - 1
@@ -903,7 +916,8 @@ class LayerParameters:
         psum_words_per_line = math.ceil(
             params.NUM_GLB_PSUM * (params.Clusters * params.DATA_PSUM_BITWIDTH / params.DMA_BITWIDTH)
         )
-        self.trans_cycles_psum = self.filters * self.iact_size_y * self.iact_x_line_repetitions * psum_words_per_line
+        rows = math.ceil(self.iact_size_y / self.strideY)
+        self.trans_cycles_psum = self.filters * rows * self.iact_x_line_repetitions * psum_words_per_line
 
     def _write_conv_common(self, layer_parameters, layer, params, is_depthwise):
         """Shared parameter computation pipeline for Conv2D and Depthwise Conv2D layers."""
@@ -951,8 +965,15 @@ class LayerParameters:
         self.calculate_used_refreshes(params)
         self.calculate_computing_matrix(params)
 
-        x_size = self.iact_x_add_up + 2 * self.padding_x - self.strideX + 1
-        y_size = self.iact_size_y + 2 * self.padding_y - self.strideY + 1
+        # The converter runs over all columns and rows that the kernel touches.
+        x_size = self.iact_x_add_up - self.strideX + self.kernel_size[0]
+        if self.tile is None:
+            y_size = (self.psum_size_y - 1) * self.strideY + self.kernel_size[1]
+        else:
+            y_size = self.iact_size_y + 2 * self.padding_y
+        self.psum_x_add_up = self._read_clusters(params) * params.PEs_X * self.iact_x_line_repetitions
+        self.iact_last_x = x_size - self.padding_x - 1
+        self.iact_last_y = y_size - self.padding_y - 1
         self.iact_glb_writing_cycles = self.diff_iact_layer * y_size * x_size * self.channel_div_trans + 1
         if not is_depthwise and self.prev_layers and "concat" in self.prev_layers[0]:
             # The converter changes to the second branch after a full RAM word.
@@ -1031,7 +1052,7 @@ class LayerParameters:
         less_temp = full_temp - (dilation_pes * self.channel_div_trans)
         self.iact_repetitions_per_write = (self.iact_x_line_repetitions - 1) * less_temp + full_temp
         self.iact_buffer_words_per_write = (
-            self.iact_repetitions_per_write * ((self.iact_size_y + self.kernel_size[1]) - self.strideY) * self.diff_iact_layer
+            self.iact_repetitions_per_write * y_size * self.diff_iact_layer
         )
         if self.tile is not None:
             # A tile may have no padding rows; the sweep in CONVERT_IACT covers exactly these rows.

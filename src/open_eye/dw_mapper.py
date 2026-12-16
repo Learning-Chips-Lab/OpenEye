@@ -148,7 +148,9 @@ class DWMapper(LayerMapper):
 
             dma_storage = pack_registers({
                 "stride_x": int(layer_params.strideX),
-                "stride_y": int(layer_params.strideY),
+                "iact_last_x": int(layer_params.iact_last_x),
+                "psum_x_add_up": int(layer_params.psum_x_add_up),
+                "iact_last_y": int(layer_params.iact_last_y),
                 "skipIact_reg": int(layer_params.skipIact),
                 "skipWght_reg": int(layer_params.skipWght),
                 "skipPsum_reg": int(layer_params.skipPsum),

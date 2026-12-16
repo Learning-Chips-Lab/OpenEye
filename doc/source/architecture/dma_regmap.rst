@@ -25,7 +25,7 @@ Each neural network layer requires approximately 40 configuration parameters to 
      - Examples
    * - Execution Control
      - 12
-     - ``wght_cycles_reg``, ``stride_x_reg``, ``stride_y_reg``, ``skipIact_reg``
+     - ``wght_cycles_reg``, ``stride_x_reg``, ``skipIact_reg``
    * - Buffer Management
      - 8
      - ``iact_channels_per_pe``, ``fc_size_reg``, ``iact_size_x``, ``iact_size_y``
@@ -554,7 +554,7 @@ For a 10-layer network:
 Bit Utilization
 ~~~~~~~~~~~~~~~~
 
-Since the parameters form one gapless stream, only the end of the last word is unused. Example: 2x2 clusters with ``BRANCHES=2``, ``STRIDE_ENABLED=1``, ``BUFFER_WIDTH_IACT=17``, ``BUFFER_WIDTH_PSUM=19`` and ``BUFFER_WIDTH_WGHT=19`` need 18 words with 64-bit DMA and 35 words with 32-bit DMA.
+Since the parameters form one gapless stream, only the end of the last word is unused. Example: 2x2 clusters with ``BRANCHES=2``, ``STRIDE_ENABLED=1``, ``BUFFER_WIDTH_IACT=17``, ``BUFFER_WIDTH_PSUM=19`` and ``BUFFER_WIDTH_WGHT=19`` need 18 words with 64-bit DMA and 36 words with 32-bit DMA.
 
 Timing Analysis
 ~~~~~~~~~~~~~~~

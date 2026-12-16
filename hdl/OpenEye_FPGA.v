@@ -335,19 +335,18 @@ reg [1023:0] fst_path;
   wire [$clog2(WGHT_ADDR_PER_PE+1)-1:0] wght_addr_len_reg; // Weight address scratchpad length per PE (from dma_storage).
   wire [4:0] input_activations;                  // Number of non-zero activations per MAC cycle (from dma_storage).
   wire [2:0] stride_x_dma;                       // Convolution stride in the x-direction (from dma_storage).
-  wire [2:0] stride_y_dma;                       // Convolution stride in the y-direction (from dma_storage).
   wire [2:0] stride_x;                           // Convolution stride in the x-direction (from dma_storage).
-  wire [2:0] stride_y;                           // Convolution stride in the y-direction (from dma_storage).
   assign stride_x = STRIDE_ENABLED == 1 ? stride_x_dma : 1;
-  assign stride_y = STRIDE_ENABLED == 1 ? stride_y_dma : 1;
   wire skipIact_reg;                             // When 1: skip GET_IACT phase (activations already in buffer from previous layer).
   wire skipWght_reg;                             // When 1: skip GET_WGHT phase (weights unchanged from previous layer).
   wire skipPsum_reg;                             // When 1: skip GET_BIAS / GET_QUANTIZE phases (no bias to load).
   wire [4-1:0] kernel_per_pe_cluster_reg;        // Number of filter kernels mapped to a single PE cluster (from dma_storage).
   wire [5:0] kernel_size_x;                      // Spatial kernel size (e.g. 3 for 3×3 conv); used to compute padding and iact_converter_max_cycles.
   wire [3:0] kernel_size_y;                      // Spatial kernel size (e.g. 3 for 3×3 conv); used to compute padding and iact_converter_max_cycles.
-  wire [3:0] padding_x;                           // Zero-padding amount = (kernel_sizeX-1)/2.
-  wire [3:0] padding_y;                           // Zero-padding amount = (kernel_sizeY-1)/2.
+  wire [3:0] padding_x;                          // Zero columns in front of the feature map.
+  wire [3:0] padding_y;                          // Zero rows in front of the feature map.
+  wire [11:0] iact_last_x;                       // Last column of the sweep in CONVERT_IACT, padding included.
+  wire [8:0] iact_last_y;                        // Last row of the sweep in CONVERT_IACT, padding included.
   wire [3:0] psum_q;                     // Pipeline delay cycles through the psum GLB cluster (from dma_storage, forwarded to OpenEye_Parallel).
   reg [CLUSTERS-1:0] conv_array_reg;             // Bitmask: which clusters are enabled to receive a store-enable pulse in the current cycle. Rotated each iact-encode step for FC layers.
   reg [CLUSTERS-1:0] param_array_reg;            // Bitmask: which clusters receive a config-enable pulse. Initialised to start_param_array at GET_ROUTER_CONFIG.
@@ -474,6 +473,7 @@ reg [1023:0] fst_path;
   wire unsigned [11:0] iact_size_x;       // Feature map width in pixels (from dma_storage).
   wire unsigned [ 7:0] iact_size_y;       // Feature map height in pixels (from dma_storage).
   wire unsigned [11:0] psum_size_x;       // Output map width in pixels (from dma_storage).
+  wire unsigned [11:0] psum_x_add_up;     // Columns read from the psum buffer per output row: whole cluster packages, the packer drops those beyond psum_size_x.
   wire unsigned [ 7:0] psum_size_y;       // Output map height in pixels (from dma_storage).
   wire unsigned [ 3:0] iact_channels_per_pe;             // Channels assigned to one PE (from dma_storage).
   reg  unsigned [CHANNEL_CYCLE_WIDTH-1:0] iact_channels_counter;             // Counts which channel batch [0..iact_channel_max_cycles-1] is currently being processed.
@@ -1239,11 +1239,7 @@ end
 
     // Position of the next value in a pair of activations at the end of a row
     wire [1:0] row_end_position = fully_connected_layer ? 2'd1 + {1'b0, psum_to_iact_offset}
-                                                        : iact_size_x[1:0] + {1'b0, psum_to_iact_offset};
-    wire unsigned [11:0] x_bound;
-    wire unsigned [11:0] y_bound;
-    assign x_bound = STRIDE_ENABLED == 1? iact_x_add_up + {8'b0, padding_x} - {9'b0, stride_x} : iact_x_add_up + {8'b0, padding_x} - 1;
-    assign y_bound = STRIDE_ENABLED == 1? {4'b0, iact_size_y} + {8'b0, padding_y} - {9'b0, stride_y} : {4'b0, iact_size_y} + {8'b0, padding_y} - 1;
+                                                        : psum_size_x[1:0] + {1'b0, psum_to_iact_offset};
   // -----------------------------------------------------------------------
   // Process 6: Main FSM
   // The central sequencing process.  It steps through the 15 states defined
@@ -1753,10 +1749,10 @@ end
               // The input sweep is serial: one channel pair of one pixel.
               // Parallel activation ports are populated by the constructor.
               current_x <= current_x + (fully_connected_layer ? 2 : 1);
-              if (!fully_connected_layer & (current_x == x_bound)) begin
+              if (!fully_connected_layer & (current_x == iact_last_x)) begin
                 current_x <= -{8'b0, padding_x};
                 current_y <= current_y + 1;
-                if ({3'b0, current_y} == y_bound) begin
+                if (current_y == iact_last_y) begin
                   current_y <= -{5'b0, padding_y};
                 end
               end 
@@ -1960,12 +1956,12 @@ end
               iact_to_psum_start_shifting <= 2;
 
               iact_to_psum_x_pos_counter <= iact_to_psum_x_pos_counter_next;
-              if (({2'b0, iact_to_psum_x_pos_counter_next} >= iact_x_add_up - 1) | fully_connected_layer) begin
+              if (({2'b0, iact_to_psum_x_pos_counter_next} >= psum_x_add_up - 1) | fully_connected_layer) begin
                 iact_to_psum_x_pos_counter <= 0;
               end
 
-              if (({2'b0, iact_to_psum_x_pos_counter_next} > iact_size_x) | fully_connected_layer)begin
-                if (({2'b0, iact_to_psum_x_pos_counter} >= iact_size_x) & !fully_connected_layer) begin
+              if (({2'b0, iact_to_psum_x_pos_counter_next} > psum_size_x) | fully_connected_layer)begin
+                if (({2'b0, iact_to_psum_x_pos_counter} >= psum_size_x) & !fully_connected_layer) begin
                   iact_to_psum_start_shifting <= 2'd0;
                 end else begin
                   case (row_end_position)
@@ -2474,7 +2470,6 @@ end
         .write_en(write_dma_en),
         .dma_data_i(dma_data_i),
         .stride_x(stride_x_dma),
-        .stride_y(stride_y_dma),
         .skipIact_reg(skipIact_reg),
         .skipWght_reg(skipWght_reg),
         .skipPsum_reg(skipPsum_reg),
@@ -2497,8 +2492,11 @@ end
         .iact_x_add_up(iact_x_add_up),
         .padding_x(padding_x),
         .padding_y(padding_y),
+        .iact_last_x(iact_last_x),
+        .iact_last_y(iact_last_y),
         .psum_size_x(psum_size_x),
         .psum_size_y(psum_size_y),
+        .psum_x_add_up(psum_x_add_up),
         .kernels_per_calc(kernels_per_calc),
         .y_lines_per_calc(y_lines_per_calc),
         .store_in_psum(store_in_psum),

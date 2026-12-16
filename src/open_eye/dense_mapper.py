@@ -137,7 +137,6 @@ class DenseMapper(LayerMapper):
 
             dma_storage = pack_registers({
                 "stride_x": int(layer_params.strideX),
-                "stride_y": int(layer_params.strideY),
                 "skipIact_reg": int(layer_params.skipIact),
                 "skipWght_reg": int(layer_params.skipWght),
                 "skipPsum_reg": int(layer_params.skipPsum),

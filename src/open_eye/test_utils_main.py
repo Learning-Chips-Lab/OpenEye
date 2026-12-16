@@ -326,12 +326,12 @@ def collect_results(layer_params, dram, serial):
         bias = np.asarray(dram.bias[layer_key], dtype=np.int64)
 
         out = np.zeros((layer_params.output_shape[3], out_x, out_y), dtype=np.int64)
-        max_in_x = out_x * sx
-        max_in_y = out_y * sy
-        ox_off = math.floor(kx / 2)
-        oy_off = math.floor((ky - 1) / 2)
+        max_in_x = layer_params.input_shape[1]
+        max_in_y = layer_params.input_shape[2]
+        ox_off = layer_params.kernel_offset_x
+        oy_off = layer_params.kernel_offset_y
 
-        for x in range(-math.floor(kx / 2), math.ceil(kx / 2)):
+        for x in range(-ox_off, kx - ox_off):
             j_min = max(0, math.ceil(-x / sx))
             j_max = min(out_x, math.ceil((max_in_x - x) / sx))
             if j_min >= j_max:
@@ -339,7 +339,7 @@ def collect_results(layer_params, dram, serial):
             wx = x + ox_off
             in_x_slice = slice(x + j_min * sx, x + j_max * sx, sx)
 
-            for y in range(-math.floor(ky / 2), math.ceil(ky / 2)):
+            for y in range(-oy_off, ky - oy_off):
                 i_min = max(0, math.ceil(-y / sy))
                 i_max = min(out_y, math.ceil((max_in_y - y) / sy))
                 if i_min >= i_max:
@@ -370,15 +370,15 @@ def collect_results(layer_params, dram, serial):
         bias = np.asarray(dram.bias[layer_key], dtype=np.int64)
 
         out = np.broadcast_to(bias[:out_f, None, None], (out_f, out_x, out_y)).copy()
-        ox_off = math.floor(kx / 2)
-        oy_off = math.floor((ky - 1) / 2)
+        ox_off = layer_params.kernel_offset_x
+        oy_off = layer_params.kernel_offset_y
 
-        for x in range(-math.floor(kx / 2), math.ceil(kx / 2)):
+        for x in range(-ox_off, kx - ox_off):
             j_min = max(0, math.ceil(-x / sx))
             j_max = min(out_x, math.ceil((in_x - x) / sx))
             wx = x + ox_off
 
-            for y in range(-math.floor(ky / 2), math.ceil(ky / 2)):
+            for y in range(-oy_off, ky - oy_off):
                 i_min = max(0, math.ceil(-y / sy))
                 i_max = min(out_y, math.ceil((in_y - y) / sy))
                 wy = y + oy_off

@@ -5,7 +5,6 @@ dma_bitwidth: 64
 #   off_value - value the hardware uses if the register is disabled (default 0); other values raise an error
 registers:
   - {name: stride_x, width: 3, enable: int(STRIDE_ENABLED), off_value: 1}
-  - {name: stride_y, width: 3, enable: int(STRIDE_ENABLED), off_value: 1}
   - {name: skipIact_reg, width: 1}
   - {name: skipWght_reg, width: 1}
   - {name: skipPsum_reg, width: 1}
@@ -98,3 +97,6 @@ registers:
   - {name: psum_addr_skip, width: int(BUFFER_WIDTH_PSUM)}
   - {name: quantize_output, width: 1}
   - {name: quant_filter_cycles, width: int(LIMIT_SIZE_PSUM)}
+  - {name: iact_last_x, width: 12}
+  - {name: iact_last_y, width: 9}
+  - {name: psum_x_add_up, width: 12}

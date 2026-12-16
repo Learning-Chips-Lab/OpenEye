@@ -93,7 +93,9 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
 | `filters_reg` | 6 | Number of output filters |
 | `wght_cycles_reg` | 8 | Clock cycles to stream all weights |
 | `kernel_size` | 4 | Convolution kernel spatial dimension (e.g. 3 for 3×3) |
-| `stride_x_reg` / `stride_y_reg` | 3 | Convolution strides |
+| `stride_x` | 3 | Convolution stride in x |
+| `iact_last_x` / `iact_last_y` | 12 / 9 | Last column / row of the iact sweep, padding included |
+| `psum_x_add_up` | 12 | Columns read from the psum buffer per output row (whole cluster packages) |
 | `skipIact_reg` | 1 | Skip iact DMA loading phase |
 | `skipWght_reg` | 1 | Skip weight DMA loading phase |
 | `skipPsum_reg` | 1 | Skip bias/psum DMA loading phase |
@@ -351,7 +353,9 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `filters_reg[5:0]` | Output filters per PE batch |
 | `iact_addr_len_reg`, `wght_addr_len_reg` | SPad address lengths |
 | `kernel_size[3:0]` | Kernel spatial size |
-| `stride_x_reg[2:0]`, `stride_y_reg[2:0]` | Convolution strides |
+| `stride_x[2:0]` | Convolution stride in x |
+| `iact_last_x[11:0]`, `iact_last_y[8:0]` | Last column / row of the iact sweep in `CONVERT_IACT`, padding included |
+| `psum_x_add_up[11:0]` | Columns read from the psum buffer per output row; those beyond `psum_size_x` are dropped |
 | `skipIact_reg`, `skipWght_reg`, `skipPsum_reg` | Phase-skip flags |
 | `wght_cycles_reg[7:0]` | Weight streaming cycles |
 | `input_activations[4:0]` | Activations per PE MAC cycle |

@@ -131,7 +131,9 @@ class ConvMapper(LayerMapper):
         if params.SERIAL:
             dma_storage = pack_registers({
                 "stride_x": layer_params.strideX,
-                "stride_y": layer_params.strideY,
+                "iact_last_x": int(layer_params.iact_last_x),
+                "psum_x_add_up": int(layer_params.psum_x_add_up),
+                "iact_last_y": int(layer_params.iact_last_y),
                 "skipIact_reg": layer_params.skipIact,
                 "skipWght_reg": layer_params.skipWght,
                 "skipPsum_reg": layer_params.skipPsum,

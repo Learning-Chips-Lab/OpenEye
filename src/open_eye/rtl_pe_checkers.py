@@ -60,6 +60,7 @@ class ConvPePsumReference(PePsumReference):
         self.channels, self.filters = self.weights.shape[:2]
         self.kernel_x, self.kernel_y = int(lpar.kernel_size[0]), int(lpar.kernel_size[1])
         self.stride_x, self.stride_y = int(lpar.strideX), int(lpar.strideY)
+        self.offset_x, self.offset_y = int(lpar.kernel_offset_x), int(lpar.kernel_offset_y)
         self.out_x, self.out_y = int(lpar.output_shape[1]), int(lpar.output_shape[2])
         self.first_out_y = lpar.tile[0] if lpar.tile else 0  # a tile computes only some output rows
 
@@ -133,8 +134,8 @@ class ConvPePsumReference(PePsumReference):
         iacts = np.zeros((self.kernel_y, stored_channels), dtype=np.int64)
         weights = np.zeros((self.kernel_y, stored_channels, self.num_psums), dtype=np.int64)
         if kernel_col < self.kernel_x:
-            x = self.pad + out_x * self.stride_x + kernel_col - self.kernel_x // 2
-            y = self.pad + out_y * self.stride_y - (self.kernel_y - 1) // 2
+            x = self.pad + out_x * self.stride_x + kernel_col - self.offset_x
+            y = self.pad + out_y * self.stride_y - self.offset_y
             valid = filters < self.filters
             iacts[:, : len(channels)] = self.padded[channels, x, y : y + self.kernel_y].T
             taps = self.weights[..., kernel_col][channels][:, filters[valid]]  # [channel][filter][kernel row]
@@ -147,8 +148,8 @@ class ConvPePsumReference(PePsumReference):
         result = np.zeros(self.num_psums, dtype=np.int64)
         if kernel_col >= self.kernel_x:
             return result
-        x = self.pad + out_x * self.stride_x + kernel_col - self.kernel_x // 2
-        y = self.pad + out_y * self.stride_y - (self.kernel_y - 1) // 2
+        x = self.pad + out_x * self.stride_x + kernel_col - self.offset_x
+        y = self.pad + out_y * self.stride_y - self.offset_y
         iacts = self.padded[channels, x, y : y + self.kernel_y]  # [channel][kernel row]
         valid = filters < self.filters
         taps = self.weights[..., kernel_col][channels][:, filters[valid]]  # [channel][filter][kernel row]

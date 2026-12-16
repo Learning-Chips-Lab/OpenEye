@@ -1209,7 +1209,7 @@ async def trace_convert_window(ptp, dut, oep, max_lines=40):
         "current_y",
         "iact_size_x",
         "iact_size_y",
-        "x_bound",
+        "iact_last_x",
         "relative_pos",
         "current_pos_in_iact_glb",
         "iact_channel_sending_cycle1",

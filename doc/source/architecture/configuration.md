@@ -100,7 +100,6 @@ The hardware requires precise register configuration transmitted as a sequence o
 |-----------|----------|-------------|
 | wght_cycles_reg | 8 | Weight transmission cycles needed |
 | stride_x_reg | 3 | Horizontal stride (1-8) |
-| stride_y_reg | 3 | Vertical stride (1-8) |
 | skipIact_reg | 1 | Skip input activation loading |
 | skipWght_reg | 1 | Skip weight loading |
 | skipPsum_reg | 1 | Skip partial sum loading |
@@ -138,7 +137,6 @@ Example:
 regs = {
     "wght_cycles_reg": 5,
     "stride_x_reg": 2,
-    "stride_y_reg": 2,
     "skipIact_reg": 0,
     "skipWght_reg": 0,
     "skipPsum_reg": 1,
@@ -635,7 +633,6 @@ def write_layer_config(params, layer_params, layer_repetition):
     register_values = {
         "wght_cycles_reg": layer_params.wght_transmission_cycles,
         "stride_x_reg": layer_params.stride[1],
-        "stride_y_reg": layer_params.stride[0],
         "skipIact_reg": skipIact,
         "skipWght_reg": skipWght,
         "skipPsum_reg": skipPsum,
@@ -953,7 +950,6 @@ import numpy as np
 # Pack register configuration
 register_dict = {
     'stride_x_reg': 1,
-    'stride_y_reg': 1,
     'wght_cycles_reg': 5,
     'needed_cycles_reg': 100,
     # ... (40 more registers)

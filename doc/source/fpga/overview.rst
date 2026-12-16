@@ -143,9 +143,15 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
    * - ``kernel_size``
      - 4
      - Convolution kernel spatial dimension (e.g. 3 for 3×3)
-   * - ``stride_x_reg`` / ``stride_y_reg``
+   * - ``stride_x``
      - 3
-     - Convolution strides
+     - Convolution stride in x
+   * - ``iact_last_x`` / ``iact_last_y``
+     - 12 / 9
+     - Last column / row of the iact sweep, padding included
+   * - ``psum_x_add_up``
+     - 12
+     - Columns read from the psum buffer per output row (whole cluster packages)
    * - ``skipIact_reg``
      - 1
      - Skip iact DMA loading phase
