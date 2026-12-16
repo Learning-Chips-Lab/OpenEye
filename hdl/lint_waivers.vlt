@@ -118,8 +118,6 @@ lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'compute_mask_i
 // --- OpenEye_FPGA ----------------------------------------------------------
 // The memories that always write whole words leave the mask open (see RAM_SP.v).
 lint_off -rule PINMISSING -file "*OpenEye_FPGA.v" -match "*'wr_mask_i'*"
-// Generate block IACT_CONVERTER_X and register iact_converter_x.
-lint_off -rule SIMILARNAME -file "*OpenEye_FPGA.v" -match "*'IACT_CONVERTER_X'*"
 // Only for the waveform (UNPACKED_TRACES_ENABLED).
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'quantized_out_trace'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'offset_out_trace'*"
@@ -148,3 +146,12 @@ lint_off -rule UNUSEDPARAM -file "*parameters_FPGA.vh" -match "*'AVERAGE_POOLING
 lint_off -rule UNUSEDPARAM -file "*parameters_PE_cluster.vh" -match "*'USE_DSP'*"
 lint_off -rule VARHIDDEN -file "*" -match "*'DMA_BITWIDTH'*"
 lint_off -rule VARHIDDEN -file "*parameters_FPGA.vh" -match "*'TRANSMISSIONS'*"
+
+// --- Older Verilator versions ----------------------------------------------
+// Version 5.020 (used by the CI) also reports the addition of a single bit, newer versions do not.
+lint_off -rule WIDTHEXPAND -file "*iact_stream_constructor.v" -match "*'ram_inc_counter_offset' generates 1 bits*"
+lint_off -rule WIDTHEXPAND -file "*psum_pipeline.v" -match "*'fully_connected_layer' generates 1 bits*"
+lint_off -rule WIDTHEXPAND -file "*psum_pipeline.v" -match "*Operator ADD expects * bits on the RHS, but RHS's SEL generates 1 bits*"
+lint_off -rule WIDTHEXPAND -file "*OpenEye_FPGA.v" -match "*'psum_to_iact_offset_q' generates 1 bits*"
+// Newer versions (5.052) report SIMILARNAME for the generate block IACT_CONVERTER_X and the
+// register iact_converter_x. 5.020 rejects a waiver for this rule, so call the newer ones with -Wno-SIMILARNAME after -Wall.
