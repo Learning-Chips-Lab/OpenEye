@@ -35,8 +35,9 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             - "Concat_Pool": two branches, pooling behind the concatenation, another Conv2D
             - "MaxPooling": Conv2D, 2x2 max pooling, Dense
             - "AveragePooling": as "MaxPooling" with 4x4 average pooling (not supported by the hardware yet)
-            - "MNIST", "MLP", "VGG-16", "SqueezeNet": complete networks. VGG_INPUT_SIZE, VGG_ALPHA,
-              MLP_UNITS, SQUEEZENET_INPUT_SIZE and SQUEEZENET_ALPHA scale them down for short simulations
+            - "MNIST", "MLP", "VGG-16", "SqueezeNet", "AlexNet": complete networks. VGG_INPUT_SIZE, VGG_ALPHA,
+              MLP_UNITS, SQUEEZENET_INPUT_SIZE, SQUEEZENET_ALPHA, ALEXNET_INPUT_SIZE and ALEXNET_ALPHA
+              scale them down for short simulations
         filters (int): Number of output filters/channels for convolution layers
         kernelsize (int): Size of the convolution kernel (assumes square kernel)
         inputsize_x (int): Width of the input tensor
@@ -341,6 +342,37 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             model.add(tf.keras.layers.Dense(int(4096 * alpha), activation='relu', use_bias=True))
             # Outputsize (Anzahl der Klassen) skaliert standardmäßig nicht mit alpha
             model.add(tf.keras.layers.Dense(units=outputsize, activation='softmax', use_bias=True))
+        case "AlexNet":
+            # AlexNet with 2x2 instead of 3x3 max pooling, which gives the same sizes:
+            # 227 -> conv1 55 -> 27 -> 13 -> 6. The 11x11 kernel needs CLUSTER_ROWS >= 4.
+            # ALEXNET_ALPHA scales the filters and dense units, but not the classes.
+            alpha = float(os.environ.get("ALEXNET_ALPHA", 0.25))
+            size = int(os.environ.get("ALEXNET_INPUT_SIZE", 227))
+            num_classes = 1000
+            if size < 39:
+                raise ValueError(f"ALEXNET_INPUT_SIZE={size} is too small: conv1 and three poolings need at least 39.")
+
+            def _scaled(count: int) -> int:
+                # Chained conv layers need a multiple of 4 channels.
+                return max(4, 4 * round(count * alpha / 4))
+
+            def _pool(name):
+                return tf.keras.layers.MaxPooling2D((2, 2), strides=(2, 2), padding="valid", name=name)
+
+            model.add(tf.keras.Input(shape=(size, size, 3), name="input_layer"))
+            model.add(tf.keras.layers.Conv2D(_scaled(96), (11, 11), strides=(4, 4), padding="valid", activation="relu", name="conv2d_1"))
+            model.add(_pool("max_pooling2d_1"))
+            model.add(tf.keras.layers.Conv2D(_scaled(256), (5, 5), padding="same", activation="relu", name="conv2d_2"))
+            model.add(_pool("max_pooling2d_2"))
+            model.add(tf.keras.layers.Conv2D(_scaled(384), (3, 3), padding="same", activation="relu", name="conv2d_3"))
+            model.add(tf.keras.layers.Conv2D(_scaled(384), (3, 3), padding="same", activation="relu", name="conv2d_4"))
+            model.add(tf.keras.layers.Conv2D(_scaled(256), (3, 3), padding="same", activation="relu", name="conv2d_5"))
+            model.add(_pool("max_pooling2d_5"))
+
+            model.add(tf.keras.layers.Flatten())
+            model.add(tf.keras.layers.Dense(_scaled(4096), activation="relu", name="dense_6"))
+            model.add(tf.keras.layers.Dense(_scaled(4096), activation="relu", name="dense_7"))
+            model.add(tf.keras.layers.Dense(num_classes, activation="softmax", name="dense_8"))
         case "SqueezeNet":
             # SqueezeNet 1.1 with 2x2 MaxPooling and configurable width multiplier alpha
             alpha = float(os.environ.get("SQUEEZENET_ALPHA", os.environ.get("ALPHA", 0.5)))
