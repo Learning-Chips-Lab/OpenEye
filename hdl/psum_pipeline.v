@@ -101,7 +101,10 @@ module psum_pipeline #(
     output reg [CYCLE_WIDTH-1:0] fsm_psum_cycle,
     output reg psum_transmitted
 );
-  reg [7:0] current_filter;
+  // Wide enough for the index of every quantization factor.
+  localparam FILTER_INDEX_WIDTH = QUANT_AMOUNT > 4 ? $clog2(QUANT_AMOUNT) : 2;
+  localparam integer LAST_FILTER_PAIR = QUANT_AMOUNT - 2;
+  reg [FILTER_INDEX_WIDTH-1:0] current_filter;
 
   localparam PSUM_IDLE                 = 0;
   localparam WAIT_TO_SEND_READY_SIGNAL = 1;
@@ -185,7 +188,7 @@ module psum_pipeline #(
   // Filter of the value in pre_quantized_value: the read order alternates between the
   // two filters of a pair and stays quant_filter_cycles cycles on a pair.
   reg [LOOP_LIMIT_SIZE-1:0] quant_filter_cnt;
-  reg [7:0] quant_filter_pair;
+  reg [FILTER_INDEX_WIDTH-1:0] quant_filter_pair;
   // Convolution emits PSUM_OUTPUT_WORDS tightly packed accumulator values
   // per DMA beat, with unused high DMA bits zero. Advancing by DMA_BITWIDTH
   // drops bits whenever the accumulator width is less than a DMA slot.
@@ -218,7 +221,7 @@ module psum_pipeline #(
     end
   end
   // current_filter always stays below QUANT_AMOUNT.
-  localparam QUANT_INDEX_WIDTH = QUANT_AMOUNT <= 2 ? 1 : (QUANT_AMOUNT > 128 ? 8 : $clog2(QUANT_AMOUNT));
+  localparam QUANT_INDEX_WIDTH = QUANT_AMOUNT <= 2 ? 1 : $clog2(QUANT_AMOUNT);
   wire [QUANT_INDEX_WIDTH-1:0] quant_index = current_filter[QUANT_INDEX_WIDTH-1:0];
   assign current_shift = quant_exp[quant_index];
 
@@ -763,7 +766,7 @@ module psum_pipeline #(
               quant_filter_cnt <= quant_filter_cnt + 1;
               if (quant_filter_cnt == quant_filter_cycles - 1) begin
                 quant_filter_cnt  <= 0;
-                quant_filter_pair <= (quant_filter_pair >= QUANT_AMOUNT - 2) ? 0 : quant_filter_pair + 2;
+                quant_filter_pair <= (quant_filter_pair >= LAST_FILTER_PAIR[FILTER_INDEX_WIDTH-1:0]) ? 0 : quant_filter_pair + 2;
               end
             end
             if (CLUSTERS != 1) begin 

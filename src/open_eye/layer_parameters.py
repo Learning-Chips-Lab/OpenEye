@@ -547,7 +547,7 @@ class LayerParameters:
         """
         if not os.environ.get("OPENEYE_VARY_QUANT") or ("depthwise" in self.layer_name and self.rel_layers["Next_Layer"][self.layer_name]):
             return [1, shift]
-        factor = 0.5 + 7.5 * ((f * 5) % 16) / 15
+        factor = 0.5 + 7.5 * ((f * 5 + f // 256) % 16) / 15  # must not repeat after 256 filters
         return [int(factor * (1 << 16)) + f, shift + 16]
 
     @staticmethod
