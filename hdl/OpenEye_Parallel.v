@@ -155,10 +155,20 @@ module OpenEye_Parallel #(
     parameter  ROUTER_MODES_WGHT   = 1,
     parameter  ROUTER_MODES_PSUM   = 3,
     parameter  CYCLE_WIDTH         = 32,
+    parameter  SIZE_X_WIDTH        = 12,
+    parameter  KERNEL_WIDTH        = 4,   // At most CONFIG_FIELD_WIDTH-2
+    parameter  PSUM_DELAY_WIDTH    = $clog2(PSUM_PER_PE+1),
     localparam IACT_MEM_ADDR_BITS  = $clog2(IACT_MEM_ADDR_WORDS),
     localparam PSUM_MEM_ADDR_BITS  = $clog2(PSUM_MEM_ADDR_WORDS),
     localparam PES                 = PE_COLUMNS * PE_ROWS,
-    localparam CLUSTERS            = CLUSTER_COLUMNS * CLUSTER_ROWS
+    localparam CLUSTERS            = CLUSTER_COLUMNS * CLUSTER_ROWS,
+    localparam CHANNELS_WIDTH      = $clog2(IACT_ADDR_PER_PE+1),
+    localparam FILTERS_WIDTH       = $clog2(PSUM_PER_PE+1),
+    localparam CLUSTER_ROWS_WIDTH  = $clog2(CLUSTER_ROWS+1),
+    localparam CONFIG_WORD_WIDTH   = 12,  // Config stream to the PEs
+    localparam CONFIG_FIELD_WIDTH  = 9,   // Bits of a config word the PEs store (same value in PE.v)
+    localparam FSM_STATE_WIDTH     = 2,
+    localparam BREAK_WIDTH         = CLUSTER_ROWS_WIDTH + 1
 
 ) (
     ///Clock and Reset Ports
@@ -192,15 +202,14 @@ module OpenEye_Parallel #(
     input      [                $clog2(CLUSTER_COLUMNS+1)-1:0] needed_x_cls_i,
     input      [                   $clog2(CLUSTER_ROWS+1)-1:0] needed_y_cls_i,
     input      [                    $clog2(PSUM_PER_PE+1)-1:0] filters_i,
-    input      [                                         11:0] iact_size_x_i,
+    input      [                             SIZE_X_WIDTH-1:0] iact_size_x_i,
     input      [               $clog2(IACT_ADDR_PER_PE+1)-1:0] iact_channels_per_pe_i,
     input      [               $clog2(WGHT_ADDR_PER_PE+1)-1:0] wght_addr_len_i,
     input      [                             NUM_GLB_PSUM-1:0] pooling_cluster_mode_i,
-    input      [                                          3:0] delay_psum_glb_i,
+    input      [                         PSUM_DELAY_WIDTH-1:0] delay_psum_glb_i,
     input      [                    $clog2(IACT_PER_PE+1)-1:0] input_activations_i,
     input      [          ((PE_ROWS > 1) ? $clog2(PE_ROWS) : 1)-1:0] kernel_per_pe_cluster_i,
-    input      [                                          3:0] iact_x_line_repetitions_i,
-    input      [                                          3:0] kernel_size_y_i,
+    input      [                             KERNEL_WIDTH-1:0] kernel_size_y_i,
     input      [                             CLUSTERS*PES-1:0] compute_mask_i,
     input      [      $clog2(NUM_GLB_IACT+1)*CLUSTERS*PES-1:0] iact_choose_i,
     input      [                    CLUSTERS*NUM_GLB_PSUM-1:0] psum_choose_i,
@@ -236,7 +245,7 @@ module OpenEye_Parallel #(
   ///Register, that occupy hyperparameters
   reg                                                  data_mode_reg;
   reg                                                  gemm_mode_reg;
-  reg  [                                          3:0] delay_psum_glb_reg;
+  reg  [                         PSUM_DELAY_WIDTH-1:0] delay_psum_glb_reg;
   reg  [                             CLUSTERS*PES-1:0] compute_cluster_i_reg;
   reg  [                             CLUSTERS*PES-1:0] compute_mask_reg;
   ///Register for the psum FSM
@@ -281,10 +290,9 @@ module OpenEye_Parallel #(
   reg  [                    $clog2(PSUM_PER_PE+1)-1:0] filters_reg;
   reg  [               $clog2(IACT_ADDR_PER_PE+1)-1:0] iact_channels_per_pe_i_reg;
   reg  [          ((PE_ROWS > 1) ? $clog2(PE_ROWS) : 1)-1:0] kernel_per_pe_cluster_i_reg;
-  reg  [                                          3:0] iact_x_line_repetitions_reg;
   reg  [                             CLUSTERS*PES-1:0] compute_mask_i_reg;
   reg                                                  enable_stream_reg;
-  reg  [                                         11:0] data_stream_reg;
+  reg  [                        CONFIG_WORD_WIDTH-1:0] data_stream_reg;
 
 
   ///#######################
@@ -296,7 +304,7 @@ module OpenEye_Parallel #(
   localparam SECOND_PARAMS = 2;
   localparam THIRD_PARAMS = 3;
 
-  reg [1:0] fsm_transmission_state;
+  reg [FSM_STATE_WIDTH-1:0] fsm_transmission_state;
 
   localparam MAIN_IDLE = 0;
   localparam COMPUTING = 1;
@@ -348,16 +356,14 @@ module OpenEye_Parallel #(
           // each data_stream_i word (stream_data[8:0] <= data_stream_i);
           // after the SECOND_PARAMS and THIRD_PARAMS cycles shift twice
           // more, this cycle's word settles at stream_data[26:18], which
-          // PE.v reads as: bit 8 -> raw_wght_w, bits[7:4] -> iact_x_line_
-          // repetitions, bits[3:0] -> iact_addr_max_reg. So this word must
-          // carry those three fields now,
-          // wght_addr_len set (which have no reader left in PE.v).
-          data_stream_reg        <= {{3{1'd0}}, raw_wght_i_reg, iact_x_line_repetitions_reg, kernel_size_y_i};
+          // PE.v reads as: bit 8 -> raw_wght_w, lower bits -> iact_addr_max_reg.
+          data_stream_reg        <= {{(CONFIG_WORD_WIDTH-CONFIG_FIELD_WIDTH){1'b0}}, raw_wght_i_reg,
+                                     {(CONFIG_FIELD_WIDTH-1-KERNEL_WIDTH){1'b0}}, kernel_size_y_i};
           fsm_transmission_state <= SECOND_PARAMS;
         end
         SECOND_PARAMS: begin
           enable_stream_reg      <= 1;
-          data_stream_reg        <= {{(12 - $clog2(IACT_ADDR_PER_PE + 1)) {1'd0}}, iact_channels_per_pe_i_reg};
+          data_stream_reg        <= {{(CONFIG_WORD_WIDTH-CHANNELS_WIDTH){1'b0}}, iact_channels_per_pe_i_reg};
           fsm_transmission_state <= THIRD_PARAMS;
         end
         THIRD_PARAMS: begin
@@ -369,7 +375,7 @@ module OpenEye_Parallel #(
           // handshake PE.v's stream_data logic expects) rather than removed,
           // to avoid changing the cycle count consumers rely on elsewhere.
           enable_stream_reg      <= 1;
-          data_stream_reg        <= {{(12 - $clog2(PSUM_PER_PE + 1)) {1'd0}}, filters_reg};
+          data_stream_reg        <= {{(CONFIG_WORD_WIDTH-FILTERS_WIDTH){1'b0}}, filters_reg};
           fsm_transmission_state <= IDLE_TRANSMI;
         end
         default: begin
@@ -377,7 +383,7 @@ module OpenEye_Parallel #(
       endcase
     end
   end
-  reg [7:0] cycle_break_counter;
+  reg [BREAK_WIDTH-1:0] cycle_break_counter;
   always @(posedge clk_i, negedge rst_n) begin
     if (!rst_n) begin  ///Reset
       start_new_cycle                <= 0;
@@ -420,7 +426,6 @@ module OpenEye_Parallel #(
       filters_reg                 <= filters_i;
       iact_channels_per_pe_i_reg  <= iact_channels_per_pe_i;
       kernel_per_pe_cluster_i_reg <= kernel_per_pe_cluster_i;
-      iact_x_line_repetitions_reg <= iact_x_line_repetitions_i;
       compute_mask_i_reg          <= compute_mask_i;
       iact_ready_o                <= iact_ready_o_w;
       psum_data_i_reg             <= psum_data_i;
@@ -459,7 +464,7 @@ module OpenEye_Parallel #(
           cycle_break_counter   <= 0;
           if (psum_transmitted_i & (iact_enable_i == 0) & (wght_enable_i == 0)) begin
             cycle_break_counter <= cycle_break_counter + 1;
-            if (cycle_break_counter >= ({{(8 - $clog2(CLUSTER_ROWS + 1)) {1'b0}}, needed_y_cls_i_reg} << 1)) begin
+            if (cycle_break_counter >= {needed_y_cls_i_reg, 1'b0}) begin
               cycle_break_counter <= 0;
               start_new_cycle     <= 1;
               if (start_new_cycle != 1) begin
@@ -648,6 +653,11 @@ module OpenEye_Parallel #(
 
             .IACT_MEM_ADDR_WORDS(IACT_MEM_ADDR_WORDS),
             .PSUM_MEM_ADDR_WORDS(PSUM_MEM_ADDR_WORDS),
+
+            .ROUTER_MODES_IACT(ROUTER_MODES_IACT),
+            .ROUTER_MODES_PSUM(ROUTER_MODES_PSUM),
+            .CONFIG_WORD_WIDTH(CONFIG_WORD_WIDTH),
+            .PSUM_DELAY_WIDTH (PSUM_DELAY_WIDTH),
 
             .LEFT_CLUSTER  (clusters_x == 0),
             .TOP_CLUSTER   (clusters_y == 0)

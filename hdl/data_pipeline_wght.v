@@ -322,14 +322,17 @@ module data_pipeline_wght #(
   //   input_words_w[0] = data_i[11:0]   (first sub-word)
   //   input_words_w[1] = data_i[23:12]  (second sub-word)
   //   Each sub-word: { overhead_tag[3:0], weight_byte[7:0] }
-  localparam SUB_WORD_WIDTH = SECOND_PAYLOAD_WIDTH + 4*SPARSITY_EN;
+  localparam OVERHEAD_TAG_WIDTH = 4;  // Overhead tag of a sub-word in the stream
+  localparam SUB_WORD_WIDTH = SECOND_PAYLOAD_WIDTH + OVERHEAD_TAG_WIDTH*SPARSITY_EN;
+  localparam EXT_WIDTH = 32;          // Operands that are combined with integer parameters
+  localparam OVERHEAD_POS_WIDTH = 8;
   wire        [               SUB_WORD_WIDTH-1:0] input_words_w [0:PARALLEL_MACS-1];
 
   // overhead_w: total overhead contribution from both sub-words in the
   //   current data_i word.
   //   = input_words_w[0][11:8] + input_words_w[1][11:8]
   //   (sum of both 4-bit overhead tags).
-  wire        [                              3:0] overhead_w;
+  wire        [           OVERHEAD_TAG_WIDTH-1:0] overhead_w;
 
   // next_channel_counter (bit 7 is the sign): heuristic counter that fires when enough
   //   non-zero values have been accumulated for the current filter.
@@ -337,14 +340,14 @@ module data_pipeline_wght #(
   //             - data_storage_1 - filters_w
   //   When >= 0: a filter boundary has been reached; first_spad_addr steps
   //   and data_storage_1 / temp_acc_overhead are reset.
-  wire        [                             31:0] next_channel_counter;
+  wire        [                    EXT_WIDTH-1:0] next_channel_counter;
 
   // overhead_pos: byte-position counter within the current filter group,
   //   incremented by 2 each enable_i cycle (2 sub-words per DATA_WIDTH word).
   //   Reset to 0 when next_channel_counter crosses 0.
   //   Used in missingvalue to detect whether the current word straddles
   //   a filter boundary.
-  reg         [                              7:0] overhead_pos;
+  reg         [           OVERHEAD_POS_WIDTH-1:0] overhead_pos;
 
   // filters_w: effective filter size (first_spad_max_i, defaulting to 16
   //   when first_spad_max_i == 0).
@@ -362,20 +365,20 @@ module data_pipeline_wght #(
   //     overhead_output = data_storage_2[11:8] + overhead_delay_reg - filters_w - over_ending
   //   Otherwise:
   //     overhead_output = data_storage_2[11:8]  (no wrap, pass through unchanged).
-  wire        [                            3 : 0] overhead_output;
+  wire        [           OVERHEAD_TAG_WIDTH-1:0] overhead_output;
 
   // overhead_next_word: the overhead tag of the first sub-word of the
   //   current data_i, used to look ahead and detect an imminent filter
   //   boundary before updating overhead_reg.
-  wire        [                            3 : 0] overhead_next_word;
+  wire        [           OVERHEAD_TAG_WIDTH-1:0] overhead_next_word;
 
   // Operands extended to the 32 bit of the parameters they are combined with.
   localparam FILTERS_WIDTH = $clog2(FIRST_SPAD_ADDR+1);
-  wire [31:0] filters_ext            = {{(32-FILTERS_WIDTH){1'b0}}, filters_w};
-  wire [31:0] overhead_ext           = {28'b0, overhead_w};
-  wire [31:0] overhead_reg_ext       = {{(31-SECOND_OVERHEAD_WIDTH){1'b0}}, overhead_reg};
-  wire [31:0] overhead_new_calc_ext  = {{(31-SECOND_OVERHEAD_WIDTH){1'b0}}, overhead_new_calc_reg};
-  wire [31:0] temp_acc_overhead_next = {{(32-FIRST_SPAD_DATA){1'b0}}, temp_acc_overhead} + overhead_ext;
+  wire [EXT_WIDTH-1:0] filters_ext            = {{(EXT_WIDTH-FILTERS_WIDTH){1'b0}}, filters_w};
+  wire [EXT_WIDTH-1:0] overhead_ext           = {{(EXT_WIDTH-OVERHEAD_TAG_WIDTH){1'b0}}, overhead_w};
+  wire [EXT_WIDTH-1:0] overhead_reg_ext       = {{(EXT_WIDTH-1-SECOND_OVERHEAD_WIDTH){1'b0}}, overhead_reg};
+  wire [EXT_WIDTH-1:0] overhead_new_calc_ext  = {{(EXT_WIDTH-1-SECOND_OVERHEAD_WIDTH){1'b0}}, overhead_new_calc_reg};
+  wire [EXT_WIDTH-1:0] temp_acc_overhead_next = {{(EXT_WIDTH-FIRST_SPAD_DATA){1'b0}}, temp_acc_overhead} + overhead_ext;
 
   // Candidates for the next value of overhead_reg (see the sequential process),
   // calculated modulo its width.
@@ -387,7 +390,7 @@ module data_pipeline_wght #(
   // The filter boundary is checked modulo the width of overhead_reg.
   localparam REACH_WIDTH = SUM_WIDTH > FILTERS_WIDTH ? SUM_WIDTH : FILTERS_WIDTH;
   wire [REACH_WIDTH-1:0] overhead_reach       = overhead_reg_ext[REACH_WIDTH-1:0]
-                                              + {{(REACH_WIDTH-4){1'b0}}, overhead_next_word};
+                                              + {{(REACH_WIDTH-OVERHEAD_TAG_WIDTH){1'b0}}, overhead_next_word};
   wire [SUM_WIDTH-1:0] overhead_sum_look_ahead = overhead_reach[SUM_WIDTH-1:0] + PARALLEL_MACS[SUM_WIDTH-1:0];
 
   // ---------------------------------------------------------------------------
@@ -401,9 +404,9 @@ module data_pipeline_wght #(
   // next_channel_counter: the sign (bit 7) detects the filter-boundary crossing.
   //   Positive (>= 0) means the accumulated count has reached filters_w,
   //   so the first SPAD address should step and counters reset.
-  assign next_channel_counter = {{(32-FIRST_SPAD_DATA){1'b0}}, first_spad_data_o}
+  assign next_channel_counter = {{(EXT_WIDTH-FIRST_SPAD_DATA){1'b0}}, first_spad_data_o}
                               + (temp_acc_overhead_next / PARALLEL_MACS)
-                              - {{(32-FIRST_SPAD_DATA){1'b0}}, data_storage_1} - filters_ext;
+                              - {{(EXT_WIDTH-FIRST_SPAD_DATA){1'b0}}, data_storage_1} - filters_ext;
 
   // Unpack data_i into two 12-bit sub-words.
   genvar w_gen;
@@ -414,32 +417,32 @@ module data_pipeline_wght #(
   // overhead_w: total overhead (non-zero position count) contributed by
   //   both sub-words in the current data_i word.
 
-  wire [3:0] overhead_temp [PARALLEL_MACS-1:0];
+  wire [OVERHEAD_TAG_WIDTH-1:0] overhead_temp [PARALLEL_MACS-1:0];
   if (SPARSITY_EN) begin : gen_overhead_sparse
-    assign overhead_temp[0] = input_words_w[0][SECOND_PAYLOAD_WIDTH+:4];
+    assign overhead_temp[0] = input_words_w[0][SECOND_PAYLOAD_WIDTH+:OVERHEAD_TAG_WIDTH];
     for (w_gen = 0; w_gen < PARALLEL_MACS-1; w_gen = w_gen + 1) begin
-      assign overhead_temp[w_gen+1] = input_words_w[w_gen+1][SECOND_PAYLOAD_WIDTH+:4] + overhead_temp[w_gen];
+      assign overhead_temp[w_gen+1] = input_words_w[w_gen+1][SECOND_PAYLOAD_WIDTH+:OVERHEAD_TAG_WIDTH] + overhead_temp[w_gen];
     end
     assign overhead_w = overhead_temp[PARALLEL_MACS-1];
     // overhead_next_word: look-ahead overhead tag from sub-word 0.
     //   Used to detect a filter boundary before updating overhead_reg.
-    assign overhead_next_word = input_words_w[0][11:8];
+    assign overhead_next_word = input_words_w[0][SECOND_PAYLOAD_WIDTH+:OVERHEAD_TAG_WIDTH];
   end else begin : gen_overhead_dense
     for (w_gen = 0; w_gen < PARALLEL_MACS; w_gen = w_gen + 1) begin
       assign overhead_temp[w_gen] = 0;
     end
     assign overhead_w = 0;
-    assign overhead_next_word = 4'b0;
+    assign overhead_next_word = 0;
   end
 
 
   // premade_spad_2_output: corrected second SPAD output word.
   //   Sparse: replace bits [11:8] (overhead tag) with overhead_output.
   //   Dense:  pass data_storage_2 unchanged.
-  if (SPARSITY_EN && SECOND_SPAD_DATA > 12) begin : gen_sparse
-    assign premade_spad_2_output = {data_storage_2[SECOND_SPAD_DATA-1:12], overhead_output, data_storage_2[7:0]};
+  if (SPARSITY_EN && SECOND_SPAD_DATA > SUB_WORD_WIDTH) begin : gen_sparse
+    assign premade_spad_2_output = {data_storage_2[SECOND_SPAD_DATA-1:SUB_WORD_WIDTH], overhead_output, data_storage_2[SECOND_PAYLOAD_WIDTH-1:0]};
   end else if (SPARSITY_EN) begin : gen_sparse_single  // PARALLEL_MACS = 1: only one sub-word
-    assign premade_spad_2_output = {overhead_output, data_storage_2[7:0]};
+    assign premade_spad_2_output = {overhead_output, data_storage_2[SECOND_PAYLOAD_WIDTH-1:0]};
   end else begin : gen_dense
     assign premade_spad_2_output = data_storage_2;
   end
@@ -450,14 +453,15 @@ module data_pipeline_wght #(
   //   into the next filter's address space.
   //   Otherwise: pass the stored tag through unchanged.
   if (SPARSITY_EN) begin : gen_overhead_output_sparse
-    wire [ 3:0] overhead_tag         = data_storage_2[11:8];
-    wire [REACH_WIDTH-1:0] overhead_tag_sum = {{(REACH_WIDTH-4){1'b0}}, overhead_tag}
+    wire [OVERHEAD_TAG_WIDTH-1:0] overhead_tag         = data_storage_2[SECOND_PAYLOAD_WIDTH+:OVERHEAD_TAG_WIDTH];
+    wire [REACH_WIDTH-1:0] overhead_tag_sum = {{(REACH_WIDTH-OVERHEAD_TAG_WIDTH){1'b0}}, overhead_tag}
                                             + {{(REACH_WIDTH-SUM_WIDTH){1'b0}}, overhead_delay_reg};
-    wire [ 3:0] overhead_tag_wrapped = overhead_tag_sum[3:0] - filters_ext[3:0] - {3'b0, over_ending};
+    wire [OVERHEAD_TAG_WIDTH-1:0] overhead_tag_wrapped = overhead_tag_sum[OVERHEAD_TAG_WIDTH-1:0] - filters_ext[OVERHEAD_TAG_WIDTH-1:0]
+                                                 - {{(OVERHEAD_TAG_WIDTH-1){1'b0}}, over_ending};
     assign overhead_output = (overhead_tag != 0) & (overhead_tag_sum >= filters_ext[REACH_WIDTH-1:0])
                            ? overhead_tag_wrapped : overhead_tag;
   end else begin : gen_overhead_output_dense
-    assign overhead_output = 4'b0;
+    assign overhead_output = 0;
   end
 
   // ---------------------------------------------------------------------------
@@ -660,7 +664,7 @@ module data_pipeline_wght #(
         // Idle: seed data_storage_1 to -filters_w so the next data burst
         // sees the correct threshold from the very first word.
         data_storage_1     <= {FIRST_SPAD_DATA{1'b0}} - filters_ext[FIRST_SPAD_DATA-1:0];
-        overhead_pos       <= filters_ext[7:0];
+        overhead_pos       <= filters_ext[OVERHEAD_POS_WIDTH-1:0];
       end
 
       // -----------------------------------------------------------------------

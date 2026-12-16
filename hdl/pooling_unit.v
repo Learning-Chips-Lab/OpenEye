@@ -26,15 +26,17 @@
 // -----------------------------------------------------------------------
 module pooling_unit #(
     parameter DATA_WIDTH = 8,   // width of one value
-    parameter LINE_ADDR  = 8    // address width of the line buffer, size_x_i <= 2 << LINE_ADDR
+    parameter LINE_ADDR  = 8,    // address width of the line buffer, size_x_i <= 2 << LINE_ADDR
+    parameter SIZE_X_WIDTH = 12,
+    parameter SIZE_Y_WIDTH = 8
 ) (
     input  wire                    clk_i,
     input  wire                    rst_n,    // asynchronous, active-low reset
     input  wire                    clear_i,  // new layer or tile
     input  wire                    en_i,     // 0: hold all stages
 
-    input  wire [            11:0] size_x_i, // size before pooling
-    input  wire [             7:0] size_y_i,
+    input  wire [SIZE_X_WIDTH-1:0] size_x_i, // size before pooling
+    input  wire [SIZE_Y_WIDTH-1:0] size_y_i,
 
     input  wire                    valid_i,
     input  wire [4*DATA_WIDTH-1:0] data_i,
@@ -62,8 +64,8 @@ module pooling_unit #(
   wire [PIXEL_WIDTH-1:0] pixel_0 = data_i[0+:PIXEL_WIDTH];
   wire [PIXEL_WIDTH-1:0] pixel_1 = data_i[PIXEL_WIDTH+:PIXEL_WIDTH];
 
-  reg  [           11:0] pos_x;
-  reg  [            7:0] pos_y;
+  reg  [SIZE_X_WIDTH-1:0] pos_x;
+  reg  [SIZE_Y_WIDTH-1:0] pos_y;
   reg  [PIXEL_WIDTH-1:0] left;        // left pixel of a pair whose right one is in the next word
 
   wire last_0   = pos_x == size_x_i - 1;                 // pixel 0 ends the row

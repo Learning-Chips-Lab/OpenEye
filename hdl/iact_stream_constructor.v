@@ -62,6 +62,15 @@ module iact_stream_constructor #(
     parameter  WORD_BITWIDTH       = 72,   // Total word width
     parameter  ADDRWIDTH           = 13,   // Address width
     parameter  LIMIT_SIZE_IACT     = 18,
+    parameter  SIZE_X_WIDTH        = 12,   // Positions and sizes in x direction
+    parameter  KERNEL_WIDTH        = 4,
+    parameter  STRIDE_WIDTH        = 3,
+    parameter  CHANNELS_WIDTH      = 4,    // Channels per PE
+    parameter  PE_POS_WIDTH        = 8,    // Positions in the window of a PE cluster and router cycles
+    parameter  COMPUTE_CYCLE_WIDTH = 12,   // Cycles needed to send the iacts of one computation
+    localparam ROW_OFFSET_WIDTH    = $clog2(CLUSTER_ROWS * PE_Y + 1),
+    localparam EXT_WIDTH           = 32,   // Operands that are combined with integer parameters
+    localparam FSM_STATE_WIDTH     = 2,
     localparam PES                 = PE_X * PE_Y,
     localparam BITS_PER_ROUTER     = WORD_BITWIDTH / NUM_GLB_IACT,
     localparam WORDS_PER_TRANS     = BITS_PER_ROUTER / DATA_IACT_BITWIDTH,
@@ -72,7 +81,7 @@ module iact_stream_constructor #(
     input                                                clk_i,
     input                                                rst_ni,
     input                                                reset_cycle_i,
-    input      [                                 12-1:0] params,
+    input      [      ROW_OFFSET_WIDTH+SIZE_X_WIDTH-1:0] params,
     input                                                enable_config,
     input                                                enable_store,
     input                                                enable_converter,
@@ -82,15 +91,15 @@ module iact_stream_constructor #(
     output reg [       NUM_GLB_IACT*BITS_PER_ROUTER-1:0] iact_data_o,
     output reg [                       NUM_GLB_IACT-1:0] iact_enable_o,
     output reg [       (PES*$clog2(NUM_GLB_IACT+1))-1:0] iact_choose_o,
-    input signed [                               12-1:0] iact_x_add_up,
-    input      [                                  4-1:0] iact_channels_per_pe_i,
-    input      [                                  6-1:0] needed_iact_router_cycles_i,
-    input      [                                  6-1:0] wght_size_x_i,
-    input      [                                  3-1:0] stride_x_i,
+    input signed [                     SIZE_X_WIDTH-1:0] iact_x_add_up,
+    input      [                     CHANNELS_WIDTH-1:0] iact_channels_per_pe_i,
+    input      [                       PE_POS_WIDTH-1:0] needed_iact_router_cycles_i,
+    input      [                       KERNEL_WIDTH-1:0] wght_size_x_i,
+    input      [                       STRIDE_WIDTH-1:0] stride_x_i,
     input                                                fully_connected_i,
-    input      [                                 12-1:0] x_pos_inc,
+    input      [                       SIZE_X_WIDTH-1:0] x_pos_inc,
     input      [                          ADDRWIDTH-1:0] needed_iact_buffer_words_i,
-    input      [                                  8-1:0] iact_words_per_compute,
+    input      [                COMPUTE_CYCLE_WIDTH-1:0] iact_words_per_compute,
     input      [                    LIMIT_SIZE_IACT-1:0] rd_loop_limit_0,
     input      [                    LIMIT_SIZE_IACT-1:0] rd_loop_limit_1,
     input      [                    LIMIT_SIZE_IACT-1:0] rd_loop_limit_2,
@@ -124,19 +133,19 @@ module iact_stream_constructor #(
   reg  [         ADDRWIDTH-1:0] ram_rd_addr;
   wire [     WORD_BITWIDTH-1:0] ram_data_o;
   reg  [         ADDRWIDTH-1:0] address_storage;
-  reg  [                 4-1:0] fsm_row_offset;
-  reg  [                 8-1:0] x_start;
-  reg  [                12-1:0] x_range_lower_bound;
-  reg  [                 4-1:0] needed_iact_router_cycles_reg;
+  reg  [  ROW_OFFSET_WIDTH-1:0] fsm_row_offset;
+  reg  [      SIZE_X_WIDTH-1:0] x_start;
+  reg  [      SIZE_X_WIDTH-1:0] x_range_lower_bound;
+  reg  [      PE_POS_WIDTH-1:0] needed_iact_router_cycles_reg;
   reg                           enc_first_word;         // no data from the RAM yet, iact_enable_o stays low
-  reg  [                 8-1:0] current_iact_cycle_mod_reg;
-  reg  [                 6-1:0] wght_size_x;
+  reg  [      PE_POS_WIDTH-1:0] current_iact_cycle_mod_reg;
+  reg  [      KERNEL_WIDTH-1:0] wght_size_x;
   reg  [DATA_IACT_BITWIDTH-1:0] mem_data_payload_reg   [NUM_GLB_IACT-1:0][  WORDS_PER_TRANS-1:0];
-  reg  [                 4-1:0] iact_router_counter;
+  reg  [      PE_POS_WIDTH-1:0] iact_router_counter;
 
-  localparam FSM_INITIALIZE = 2'b0;
-  localparam GET_PARAMETER = 2'b1;
-  localparam WRITE_TO_MEMORY = 2'b10;
+  localparam [FSM_STATE_WIDTH-1:0] FSM_INITIALIZE = 0;
+  localparam [FSM_STATE_WIDTH-1:0] GET_PARAMETER = 1;
+  localparam [FSM_STATE_WIDTH-1:0] WRITE_TO_MEMORY = 2;
 
   localparam IDLE = 1'b0;
   localparam ENCODE = 1'b1;
@@ -160,13 +169,13 @@ module iact_stream_constructor #(
   `endif
 
   generate
-    reg [12-1:0] fsm_enc_cycle;
+    reg [COMPUTE_CYCLE_WIDTH-1:0] fsm_enc_cycle;
 
-    reg [  1:0] fsm_current_state;
-    reg [8-1:0] ram_inc_counter;
+    reg [FSM_STATE_WIDTH-1:0] fsm_current_state;
+    reg [CHANNELS_WIDTH-1:0] ram_inc_counter;
     reg         ram_inc_counter_offset;
     reg         fsm_enc_current_state;
-    reg [ 4-1:0] iacts_in_one_trans;
+    reg [CHANNELS_WIDTH-1:0] iacts_in_one_trans;
 
     reg [ADDRWIDTH-1:0] fsm_cycle;
     reg [ADDRWIDTH-1:0] wr_addr_0;
@@ -186,13 +195,13 @@ module iact_stream_constructor #(
     reg [LIMIT_SIZE_IACT-1:0] rd_cycle_loop_cnt_2;
     reg [LIMIT_SIZE_IACT-1:0] rd_cycle_loop_cnt_3;
     reg [LIMIT_SIZE_IACT-1:0] rd_cycle_loop_cnt_4;
-    reg [12-1:0] x_pos_in_w_cycle;
-    reg [ 8-1:0] router_cycle;
-    reg [3:0] extra_compute_cycles;
-    reg [3:0] extra_cycles;
-    reg [3:0] choose_offset;
-    reg [          4:0] pe_value;
-    reg [          7:0] pe_position;  // pe_value plus the offset of the cluster row
+    reg [SIZE_X_WIDTH-1:0] x_pos_in_w_cycle;
+    reg [PE_POS_WIDTH-1:0] router_cycle;
+    reg [CHANNELS_WIDTH-1:0] extra_compute_cycles;
+    reg [CHANNELS_WIDTH-1:0] extra_cycles;
+    reg [PE_POS_WIDTH-1:0] choose_offset;
+    reg [PE_POS_WIDTH-1:0] pe_value;
+    reg [PE_POS_WIDTH-1:0] pe_position;  // pe_value plus the offset of the cluster row
     wire [ADDRWIDTH-1:0] wr_addr_inc_0_next;
     wire [ADDRWIDTH-1:0] wr_addr_inc_1_next;
     wire [ADDRWIDTH-1:0] wr_addr_inc_2_next;
@@ -202,10 +211,15 @@ module iact_stream_constructor #(
     wire [ADDRWIDTH-1:0] rd_addr_inc_2_next;
     wire [ADDRWIDTH-1:0] rd_addr_inc_3_next;
     wire [ADDRWIDTH-1:0] rd_addr_inc_4_next;
-    wire [3:0]values_per_word;
+    wire [CHANNELS_WIDTH-1:0] values_per_word;
     wire [LIMIT_SIZE_IACT-1:0] rd_loop_limit_with_extra;
-    wire [              4-1:0] pe_value_offset;
-    wire [              8-1:0] compute_cycles;
+    wire [   PE_POS_WIDTH-1:0] pe_value_offset;
+    wire [COMPUTE_CYCLE_WIDTH-1:0] compute_cycles;
+    wire [PE_POS_WIDTH-1:0] fsm_row_offset_ext = {{(PE_POS_WIDTH-ROW_OFFSET_WIDTH){1'b0}}, fsm_row_offset};
+    wire [EXT_WIDTH-1:0] stride_x_ext = {{(EXT_WIDTH-STRIDE_WIDTH){1'b0}}, stride_x_i};
+    // Last position in x direction that is stored, the kernel overlap included
+    wire [EXT_WIDTH-1:0] x_pos_last = {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_x_add_up}
+                                    + {{(EXT_WIDTH-KERNEL_WIDTH){1'b0}}, wght_size_x} - stride_x_ext - 1;
     assign values_per_word = fully_connected_i ? 1 : iact_channels_per_pe_i;
     // Every bank holds the serial input window. Read neighboring pixels from
     // different banks, then skip those pixels when advancing to the next group.
@@ -217,9 +231,9 @@ module iact_stream_constructor #(
     assign rd_addr_inc_1_next = rd_addr_1 + rd_addr_inc_1;
     assign rd_addr_inc_2_next = rd_addr_2 + rd_addr_inc_2;
     assign rd_addr_inc_3_next = rd_addr_3 + rd_addr_inc_3;
-    assign rd_loop_limit_with_extra = NUM_GLB_IACT == 1 ? rd_loop_limit_0 : rd_loop_limit_0 + {{(LIMIT_SIZE_IACT-4){1'b0}}, extra_cycles};
-    assign pe_value_offset = NUM_GLB_IACT == 1 ? fsm_row_offset : fsm_row_offset + choose_offset;
-    assign compute_cycles = NUM_GLB_IACT == 1 ? iact_words_per_compute : iact_words_per_compute + {4'b0, extra_compute_cycles};
+    assign rd_loop_limit_with_extra = NUM_GLB_IACT == 1 ? rd_loop_limit_0 : rd_loop_limit_0 + {{(LIMIT_SIZE_IACT-CHANNELS_WIDTH){1'b0}}, extra_cycles};
+    assign pe_value_offset = NUM_GLB_IACT == 1 ? fsm_row_offset_ext : fsm_row_offset_ext + choose_offset;
+    assign compute_cycles = NUM_GLB_IACT == 1 ? iact_words_per_compute : iact_words_per_compute + {{(COMPUTE_CYCLE_WIDTH-CHANNELS_WIDTH){1'b0}}, extra_compute_cycles};
     // Single-channel RAM words hold two image rows. Move by whole row pairs,
     // keeping the remaining half-row for the next window's initial read.
     assign rd_addr_inc_4_next = rd_addr_4 + rd_addr_inc_4;
@@ -288,7 +302,7 @@ module iact_stream_constructor #(
                 // to NUM_GLB_IACT-1, which skipped rows 0..NUM_GLB_IACT-2 and
                 // never met the wrap compare, so iact_choose selected almost no
                 // PE and conv layers stalled without iacts.
-                current_iact_cycle_mod_reg <= 8'd0 - NUM_GLB_IACT;
+                current_iact_cycle_mod_reg <= 0 - NUM_GLB_IACT;
                 ram_inc_counter            <= ~0;
                 if (fsm_row_offset == 0) begin
                   ram_rd_en <= 1;
@@ -313,8 +327,8 @@ module iact_stream_constructor #(
             //Check, wether amount of channels is odd
             for (pec = 0; pec < PE_X; pec = pec + 1) begin
               for (per = 0; per < PE_Y; per = per + 1) begin
-                pe_value = (pec[3:0] * stride_x_i) + per[3:0];
-                pe_position = {3'b0, pe_value} + {4'b0, pe_value_offset};
+                pe_value = (pec[PE_POS_WIDTH-1:0] * stride_x_ext[PE_POS_WIDTH-1:0]) + per[PE_POS_WIDTH-1:0];
+                pe_position = pe_value + pe_value_offset;
                 if ((pe_position >= current_iact_cycle_mod_reg)
                 &   (pe_position < (current_iact_cycle_mod_reg + NUM_GLB_IACT))
                 ) begin
@@ -335,7 +349,7 @@ module iact_stream_constructor #(
             pe_position = 0;
             // Full Iact Cycle
             ram_inc_counter <= ram_inc_counter + 1;
-            if ((ram_inc_counter + ram_inc_counter_offset >= {4'b0, values_per_word} - 1) & (ram_inc_counter + ram_inc_counter_offset != 0)) begin
+            if ((ram_inc_counter + ram_inc_counter_offset >= values_per_word - 1) & (ram_inc_counter + ram_inc_counter_offset != 0)) begin
               ram_inc_counter        <= 0;
               ram_inc_counter_offset <= 0;
             end
@@ -344,14 +358,14 @@ module iact_stream_constructor #(
             // the two-stage RAM read has completed when enable is asserted.
             if (single_channel ||
                 ((ram_inc_counter + 1) % MAX_CHANNELS_IACT_GLB == MAX_CHANNELS_IACT_GLB - 1)) begin
-              if ((single_channel && (ram_inc_counter != 8'hff)) || (ram_inc_counter == 0)) begin
+              if ((single_channel && (ram_inc_counter != {CHANNELS_WIDTH{1'b1}})) || (ram_inc_counter == 0)) begin
                   current_iact_cycle_mod_reg <= current_iact_cycle_mod_reg + NUM_GLB_IACT;
-                  if (current_iact_cycle_mod_reg == ({2'b0, needed_iact_router_cycles_i} - 1) * NUM_GLB_IACT) begin
+                  if (current_iact_cycle_mod_reg == (needed_iact_router_cycles_i - 1) * NUM_GLB_IACT) begin
                     current_iact_cycle_mod_reg <= 0;
                   end
               end
               //All Iacts per Computing Cycle are transmitted
-              if (!single_channel || (ram_inc_counter != 8'hff)) enc_first_word <= 0;
+              if (!single_channel || (ram_inc_counter != {CHANNELS_WIDTH{1'b1}})) enc_first_word <= 0;
               ram_rd_addr            <= ram_rd_addr + 1;
               rd_cycle_loop_cnt_0    <= rd_cycle_loop_cnt_0 + 1;
               if (rd_cycle_loop_cnt_0 == rd_loop_limit_with_extra) begin
@@ -360,7 +374,7 @@ module iact_stream_constructor #(
                 ram_rd_addr          <= rd_addr_inc_0_next;
               end
             end
-            if (fsm_enc_cycle == {4'b0, compute_cycles}) begin
+            if (fsm_enc_cycle == compute_cycles) begin
               ram_rd_addr         <= rd_addr_inc_1_next;
               rd_addr_0           <= rd_addr_inc_1_next;
               rd_addr_1           <= rd_addr_inc_1_next;
@@ -435,8 +449,8 @@ module iact_stream_constructor #(
         end
       end
     end
-reg [11:0] iact_values_per_cluster_transmit;
-wire [11:0] next_x_value_add;
+reg [SIZE_X_WIDTH-1:0] iact_values_per_cluster_transmit;
+wire [SIZE_X_WIDTH-1:0] next_x_value_add;
 assign next_x_value_add = x_range_lower_bound + x_pos_inc;
 
 reg enable_write_to_storage;
@@ -506,7 +520,7 @@ reg enable_write_to_storage;
             iact_router_counter        <= 0;
             iacts_in_one_trans         <= ((values_per_word+1) / MAX_CHANNELS_IACT_GLB);
             if (fully_connected_i) begin
-              iact_values_per_cluster_transmit <= ({8'b0, iact_channels_per_pe_i}/2) * PE_Y;
+              iact_values_per_cluster_transmit <= ({{(SIZE_X_WIDTH-CHANNELS_WIDTH){1'b0}}, iact_channels_per_pe_i}/2) * PE_Y;
             end else begin
               iact_values_per_cluster_transmit <= needed_iact_router_cycles_i * NUM_GLB_IACT;
             end
@@ -518,7 +532,7 @@ reg enable_write_to_storage;
               wr_addr_3           <= 0;
               wr_cycle_loop_cnt_0 <= 0;
               x_pos_in_w_cycle    <= 0;
-              x_range_lower_bound <= {4'b0, x_start};
+              x_range_lower_bound <= x_start;
               if (0 == (iacts_in_one_trans - 1)) begin
                 router_cycle        <= 0;
                 iact_router_counter <= iact_router_counter + 1;
@@ -539,7 +553,7 @@ reg enable_write_to_storage;
                   enable_write_to_storage <= 1;
                 end else begin
                   if (next_x_value_add >= iact_x_add_up) begin
-                    x_range_lower_bound <= {4'b0, x_start};
+                    x_range_lower_bound <= x_start;
                   end else begin
                     x_range_lower_bound <= next_x_value_add;
                     if (x_pos_in_w_cycle <= next_x_value_add + iact_values_per_cluster_transmit) begin
@@ -551,9 +565,9 @@ reg enable_write_to_storage;
                 end
               end
               x_pos_in_w_cycle <= x_pos_in_w_cycle + 1;
-              if (x_pos_in_w_cycle == iact_x_add_up + {6'b0, wght_size_x} - {9'b0, stride_x_i} - 1) begin
+              if ({{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, x_pos_in_w_cycle} == x_pos_last) begin
                 x_pos_in_w_cycle    <= 0;
-                x_range_lower_bound <= {4'b0, x_start};
+                x_range_lower_bound <= x_start;
               end
             end else begin
               enable_write_to_storage <= 1;
@@ -562,7 +576,7 @@ reg enable_write_to_storage;
             if (enable_write_to_storage) begin
               for (w = 0; w < WORDS_PER_TRANS; w = w + 1) begin
                 for (r = 0; r < NUM_GLB_IACT; r = r + 1) begin
-                  if ({24'b0, router_cycle} == r) begin
+                  if ({{(EXT_WIDTH-PE_POS_WIDTH){1'b0}}, router_cycle} == r) begin
                     mem_data_payload_reg[r][w] <= storage_i[w*DATA_IACT_BITWIDTH+:DATA_IACT_BITWIDTH];
                   end
                 end
@@ -618,12 +632,12 @@ reg enable_write_to_storage;
           end
         endcase
         if (enable_config) begin
-          fsm_row_offset <= params[11:8];
-          x_start        <= params[7:0];
+          fsm_row_offset <= params[SIZE_X_WIDTH+:ROW_OFFSET_WIDTH];
+          x_start        <= params[SIZE_X_WIDTH-1:0];
           ready_o        <= 1;
           configured     <= 1;
         end
-        needed_iact_router_cycles_reg <= needed_iact_router_cycles_i[3:0];
+        needed_iact_router_cycles_reg <= needed_iact_router_cycles_i;
         wght_size_x                   <= wght_size_x_i;
         if (reset_cycle_i) begin
           fsm_current_state <= FSM_INITIALIZE;

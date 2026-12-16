@@ -360,7 +360,7 @@
 ///    data_stream_i          - Configuration parameter data stream
 ///                              Width: 9 bits
 ///                              Carries runtime configuration: stride, filters, channels, etc.
-///                              Bit assignments: [8:4]=filters, [7:4]=iact_x_line_repetitions,
+///                              Bit assignments: [8]=raw weights, [5:0]=filters,
 ///                              [3:0]=channel count/iact_addr_max
 ///                              Format varies by config FSM state (see configuration phase above)
 ///
@@ -486,7 +486,13 @@ module PE #(
 
     parameter integer TRANS_BITWIDTH_IACT     = 16, // 3 * 8 bit data OR 2 * 12 bit data OR 6 * 4 bit addresses
 
+    parameter integer CONFIG_WORD_WIDTH       = 12, // Config stream
+
     // local parameters
+    localparam integer CONFIG_FIELD_WIDTH    = 9,  // Bits of a config word that are stored (same value in OpenEye_Parallel.v)
+    localparam integer CONFIG_WORDS          = 3,
+    localparam integer CONFIG_FILTERS_WIDTH  = $clog2(PSUM_ADDR+1),
+    localparam integer EXT_WIDTH             = 32, // Operands that are combined with integer parameters
     localparam integer IACT_WORDWIDTH_SINGLE = SPARSITY_EN == 1 ? (DATA_IACT_BITWIDTH + DATA_IACT_OVERHEAD) : DATA_IACT_BITWIDTH,
     localparam integer WGHT_WORDWIDTH_SINGLE = SPARSITY_EN == 1 ? (DATA_WGHT_BITWIDTH + DATA_WGHT_IGNORE_ZEROS) : DATA_WGHT_BITWIDTH,
     localparam integer IACT_ADDR_DATA = $clog2(IACT_DATA_ADDR),
@@ -527,7 +533,7 @@ module PE #(
     input                                             psum_ready_i,
     input                                             compute_i,
     input                                             enable_stream_i,
-    input      [                                11:0] data_stream_i,
+    input      [               CONFIG_WORD_WIDTH-1:0] data_stream_i,
     input                                             dw_mode,
     // Approach 3: horizontal iact pass-through for systolic GEMM
     // Active only when SYSTOLIC_GEMM_EN=1; otherwise tied to 0 / ignored
@@ -660,8 +666,8 @@ module PE #(
   reg  [   WGHT_DATA_ADDR_BITWIDTH-1:0] wght_data_vec;         // Weight data SPad address
 
   // Word counters from data pipeline modules (indicating amount of valid data loaded)
-  wire [                         3 : 0] first_spad_words_iact_S;// # of words in iact addr SPad, in Eyeriss-Paper referenced as S
-  wire [                         4 : 0] second_spad_words_iact; // # of words in iact data SPad
+  wire [  $clog2(IACT_ADDR_ADDR+1)-1:0] first_spad_words_iact_S;// # of words in iact addr SPad, in Eyeriss-Paper referenced as S
+  wire [  $clog2(IACT_DATA_ADDR+1)-1:0] second_spad_words_iact; // # of words in iact data SPad
   wire [ $clog2(WGHT_ADDR_ADDR+1)-1: 0] first_spad_words_wght;  // # of words in wght addr SPad
   wire [ WGHT_DATA_ADDR_BITWIDTH-1 : 0] second_spad_words_wght; // # of words in wght data SPad
 
@@ -669,7 +675,7 @@ module PE #(
   // [SPARSITY_EN=1 only] Weight data validity flag (always true in dense mode)
   reg                                   values_valid;           // Flag: current values are valid (not zero)
   wire [$clog2(WGHT_ADDR_ADDR+1)   : 0] filters_reg_M0;            // Number of filters configured, in Eyeriss-Paper referenced as M0
-  wire [                         3 : 0] channel_reg_C0;            // Number of channels configured, in Eyeriss-Paper referenced as C0
+  wire [   IACT_ADDR_ADDR_BITWIDTH-1:0] channel_reg_C0;            // Number of channels configured, in Eyeriss-Paper referenced as C0
   wire                                  psum_data_SPad_en_w_i [PARALLEL_MACS-1: 0];// Internal write enable
   wire                                  raw_wght_w;           // 1 = raw (uncompressed) weight stream: keep all-zero weight words
 
@@ -891,7 +897,7 @@ module PE #(
   assign psum_ready_o = psum_ready_i & psum_select;
 
   // Calculated ceiled filters from filters depending on PARALLEL_MACS
-  reg [(3*9)-1:0] stream_data;
+  reg [(CONFIG_WORDS*CONFIG_FIELD_WIDTH)-1:0] stream_data;
   // raw_wght is captured in cycle 1 (data_stream_i bit 8, landing in
   // stream_data[8:0]), but two more shifts follow (cycle 2 and cycle 3),
   // each moving stream_data[8:0] up by 9 bits. By the time all three
@@ -900,17 +906,17 @@ module PE #(
   // holds cycle 3's data instead. Reading stream_data[8] here read whatever
   // the config stream sent two cycles later, making raw_wght_w effectively
   // always 0 for any config where cycle 3 doesn't happen to set bit 8.
-  assign channel_reg_C0          = stream_data[12:9];
+  assign channel_reg_C0          = stream_data[CONFIG_FIELD_WIDTH+:IACT_ADDR_ADDR_BITWIDTH];
   localparam FILTERS_REG_WIDTH   = $clog2(WGHT_ADDR_ADDR+1) + 1;
   generate
-    if (FILTERS_REG_WIDTH > 6) begin : gen_filters_reg_wide
-      assign filters_reg_M0      = {{(FILTERS_REG_WIDTH-6){1'b0}}, stream_data[5:0]};
+    if (FILTERS_REG_WIDTH > CONFIG_FILTERS_WIDTH) begin : gen_filters_reg_wide
+      assign filters_reg_M0      = {{(FILTERS_REG_WIDTH-CONFIG_FILTERS_WIDTH){1'b0}}, stream_data[CONFIG_FILTERS_WIDTH-1:0]};
     end else begin : gen_filters_reg_narrow
       assign filters_reg_M0      = stream_data[FILTERS_REG_WIDTH-1:0];
     end
   endgenerate
-  assign iact_addr_max_reg       = stream_data[21:18];
-  assign raw_wght_w              = stream_data[26];
+  assign iact_addr_max_reg       = stream_data[2*CONFIG_FIELD_WIDTH+:IACT_ADDR_DATA];
+  assign raw_wght_w              = stream_data[CONFIG_WORDS*CONFIG_FIELD_WIDTH-1];
   // ============================================================================
   // Configuration Parameter Streaming
   // ============================================================================
@@ -921,9 +927,7 @@ module PE #(
       stream_data <= 0;
     end else begin
       if (enable_stream_i) begin
-        stream_data[8:0]   <= data_stream_i[8:0];
-        stream_data[17:9]  <= stream_data[8:0];
-        stream_data[26:18] <= stream_data[17:9];
+        stream_data <= {stream_data[(CONFIG_WORDS-1)*CONFIG_FIELD_WIDTH-1:0], data_stream_i[CONFIG_FIELD_WIDTH-1:0]};
       end
     end
   end
@@ -1692,8 +1696,8 @@ module PE #(
 
     reg  [          IACT_ADDR_DATA   : 0] iact_channel;     // Current iact address being processed
     reg  [          IACT_ADDR_DATA   : 0] wght_filter;     // Current iact address being processed
-    wire [                          31:0] wght_filter_ext = {{(31-IACT_ADDR_DATA){1'b0}}, wght_filter};
-    wire [                          31:0] filters_ext     = {26'b0, stream_data[5:0]};
+    wire [                 EXT_WIDTH-1:0] wght_filter_ext = {{(EXT_WIDTH-1-IACT_ADDR_DATA){1'b0}}, wght_filter};
+    wire [                 EXT_WIDTH-1:0] filters_ext     = {{(EXT_WIDTH-CONFIG_FILTERS_WIDTH){1'b0}}, stream_data[CONFIG_FILTERS_WIDTH-1:0]};
     reg                                   computing_1;              // Flag indicating active computation
     reg                                   computing_2;              // Flag indicating active computation
 

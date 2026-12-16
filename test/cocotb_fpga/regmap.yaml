@@ -1,62 +1,63 @@
 dma_bitwidth: 64
 # The registers are sent as one gapless bit stream in this order.
-#   width     - bits of the register and of its port in dma_storage.v
+#   width     - bits of the register and of its port in dma_storage.v. The base widths are set in
+#               open_eye_parameters.py; OpenEye_FPGA.v derives the same widths as localparams.
 #   enable    - optional expression; if it is 0, the register is not sent and the port is constant 0
 #   off_value - value the hardware uses if the register is disabled (default 0); other values raise an error
 registers:
-  - {name: stride_x, width: 3, enable: int(STRIDE_ENABLED), off_value: 1}
+  - {name: stride_x, width: int(STRIDE_WIDTH), enable: int(STRIDE_ENABLED), off_value: 1}
   - {name: skipIact_reg, width: 1}
   - {name: skipWght_reg, width: 1}
   - {name: skipPsum_reg, width: 1}
   - {name: dw_mode, width: 1, enable: int(DEPTHWISE_ENABLED)}
-  - {name: psum_q, width: 4}
-  - {name: kernel_per_pe_cluster_reg, width: 4}
-  - {name: kernel_size_x, width: 6}
-  - {name: kernel_size_y, width: 4}
-  - {name: needed_wght_cycles, width: 8}
-  - {name: needed_cycles, width: 32}
-  - {name: trans_cycles_iact, width: 24}
-  - {name: trans_cycles_wght, width: 24}
-  - {name: trans_cycles_psum, width: 24}
-  - {name: iact_glb_writing_cycles, width: 24}
-  - {name: fc_size_reg, width: 20}
-  - {name: iact_size_x, width: 12}
-  - {name: iact_size_y, width: 8}
-  - {name: iact_x_per_cluster, width: 5}
-  - {name: iact_x_add_up, width: 12}
-  - {name: padding_x, width: 4}
-  - {name: padding_y, width: 4}
-  - {name: psum_size_x, width: 12}
-  - {name: psum_size_y, width: 8}
-  - {name: kernels_per_calc, width: 5}
-  - {name: y_lines_per_calc, width: 4}
+  - {name: psum_q, width: ceil(log2(int(Psums_per_PE)+1))}
+  - {name: kernel_per_pe_cluster_reg, width: ceil(log2(int(NUM_GLB_WGHT)))}
+  - {name: kernel_size_x, width: int(KERNEL_WIDTH)}
+  - {name: kernel_size_y, width: int(KERNEL_WIDTH)}
+  - {name: needed_wght_cycles, width: int(WGHT_CYCLE_WIDTH)}
+  - {name: needed_cycles, width: int(CYCLE_WIDTH)}
+  - {name: trans_cycles_iact, width: int(TRANS_IACT_WIDTH)}
+  - {name: trans_cycles_wght, width: int(TRANS_WGHT_WIDTH)}
+  - {name: trans_cycles_psum, width: int(TRANS_PSUM_WIDTH)}
+  - {name: iact_glb_writing_cycles, width: int(TRANS_IACT_WIDTH)}
+  - {name: fc_size_reg, width: int(FC_SIZE_WIDTH)}
+  - {name: iact_size_x, width: int(SIZE_X_WIDTH)}
+  - {name: iact_size_y, width: int(SIZE_Y_WIDTH)}
+  - {name: iact_x_per_cluster, width: int(SIZE_X_WIDTH)}
+  - {name: iact_x_add_up, width: int(SIZE_X_WIDTH)}
+  - {name: padding_x, width: int(KERNEL_WIDTH)}
+  - {name: padding_y, width: int(KERNEL_WIDTH)}
+  - {name: psum_size_x, width: int(SIZE_X_WIDTH)}
+  - {name: psum_size_y, width: int(SIZE_Y_WIDTH)}
+  - {name: kernels_per_calc, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
+  - {name: y_lines_per_calc, width: int(SIZE_Y_WIDTH)}
   - {name: store_in_psum, width: 1}
   - {name: max_pooling, width: 1, enable: int(MAX_POOLING)}
   - {name: fully_connected_layer, width: 1}
   - {name: choose_iact_buffer_output, width: ceil(log2(int(BRANCHES))), enable: int(BRANCHES) > 1}
   - {name: choose_iact_buffer_input, width: ceil(log2(int(BRANCHES))), enable: int(BRANCHES) > 1}
-  - {name: needed_psum_storage_cycles_reg, width: 8}
+  - {name: needed_psum_storage_cycles_reg, width: int(CHANNEL_CYCLE_WIDTH)}
   - {name: iact_channel_max_cycles, width: int(CHANNEL_CYCLE_WIDTH)}
-  - {name: input_activations, width: 5}
-  - {name: filters, width: 6}
+  - {name: input_activations, width: ceil(log2(int(Iacts_per_PE)+1))}
+  - {name: filters, width: ceil(log2(int(Psums_per_PE)+1))}
   - {name: needed_x_cls_reg, width: ceil(log2(int(CLUSTER_COLUMNS)+1))}
   - {name: needed_y_cls_reg, width: ceil(log2(int(CLUSTER_ROWS)+1))}
-  - {name: needed_iact_cycles_reg, width: 6}
-  - {name: wght_addr_len_reg, width: 5}
-  - {name: iact_channels_per_pe, width: 4}
+  - {name: needed_iact_cycles_reg, width: int(PE_POS_WIDTH)}
+  - {name: wght_addr_len_reg, width: ceil(log2(int(Wghts_Addr_per_PE)+1))}
+  - {name: iact_channels_per_pe, width: ceil(log2(int(Iacts_Addr_per_PE)+1))}
   - {name: send_data_out, width: 1}
-  - {name: iact_x_line_repetitions_reg, width: 8}
+  - {name: iact_x_line_repetitions_reg, width: int(SIZE_X_WIDTH)}
   - {name: start_param_array, width: int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)}
-  - {name: fsm_psum_limit, width: 24}
+  - {name: fsm_psum_limit, width: int(TRANS_PSUM_WIDTH)}
   - {name: cluster_per_conv_cycle, width: ceil(log2((int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS))+1))}
-  - {name: iact_converter_max_cycles, width: 8}
-  - {name: iact_x_pos_inc, width: 12}
+  - {name: iact_converter_max_cycles, width: int(SIZE_X_WIDTH) + int(SIZE_Y_WIDTH)}
+  - {name: iact_x_pos_inc, width: int(SIZE_X_WIDTH)}
   - {name: iact_buffer_words_per_write, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_words_per_compute, width: 8}
+  - {name: iact_words_per_compute, width: int(COMPUTE_CYCLE_WIDTH)}
   - {name: pooling_mode, width: 1, enable: int(AVERAGE_POOLING)}
   - {name: gemm_mode, width: 1}
   - {name: used_wght_per_PE, width: int(BUFFER_WIDTH_WGHT)}
-  - {name: psum_output_words, width: 24}
+  - {name: psum_output_words, width: int(TRANS_PSUM_WIDTH)}
   - {name: iact_read_limit_0, width: int(LIMIT_SIZE_IACT)}
   - {name: iact_read_limit_1, width: int(LIMIT_SIZE_IACT)}
   - {name: iact_read_limit_2, width: int(LIMIT_SIZE_IACT)}
@@ -78,10 +79,10 @@ registers:
   - {name: psum_pagu_cs_limit_1, width: int(LIMIT_SIZE_PSUM)}
   - {name: psum_pagu_cs_limit_2, width: int(LIMIT_SIZE_PSUM)}
   - {name: psum_pagu_cs_limit_3, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_cs_inc_0, width: 4}
-  - {name: psum_pagu_cs_inc_1, width: 4}
-  - {name: psum_pagu_cs_inc_2, width: 4}
-  - {name: psum_pagu_cs_inc_3, width: 4}
+  - {name: psum_pagu_cs_inc_0, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
+  - {name: psum_pagu_cs_inc_1, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
+  - {name: psum_pagu_cs_inc_2, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
+  - {name: psum_pagu_cs_inc_3, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
   - {name: psum_pagu_loop_limit_0, width: int(LIMIT_SIZE_PSUM)}
   - {name: psum_pagu_loop_limit_1, width: int(LIMIT_SIZE_PSUM)}
   - {name: psum_pagu_loop_limit_2, width: int(LIMIT_SIZE_PSUM)}
@@ -92,11 +93,11 @@ registers:
   - {name: psum_pagu_addr_inc_2, width: int(BUFFER_WIDTH_PSUM)}
   - {name: psum_pagu_addr_inc_3, width: int(BUFFER_WIDTH_PSUM)}
   - {name: psum_pagu_addr_inc_4, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: concat_limit, width: 16, enable: int(BRANCHES) > 1}
+  - {name: concat_limit, width: int(BUFFER_WIDTH_IACT) + ceil(log2(int(IACT_RAM_CELLS))), enable: int(BRANCHES) > 1}
   - {name: psum_addr_start, width: int(BUFFER_WIDTH_PSUM)}
   - {name: psum_addr_skip, width: int(BUFFER_WIDTH_PSUM)}
   - {name: quantize_output, width: 1}
   - {name: quant_filter_cycles, width: int(LIMIT_SIZE_PSUM)}
-  - {name: iact_last_x, width: 12}
-  - {name: iact_last_y, width: 9}
-  - {name: psum_x_add_up, width: 12}
+  - {name: iact_last_x, width: int(SIZE_X_WIDTH) + 1}
+  - {name: iact_last_y, width: int(SIZE_Y_WIDTH) + 1}
+  - {name: psum_x_add_up, width: int(SIZE_X_WIDTH)}

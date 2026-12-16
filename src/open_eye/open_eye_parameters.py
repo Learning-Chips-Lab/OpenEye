@@ -280,7 +280,25 @@ class OpenEyeParameters(object):
         try:
             self.CHANNEL_CYCLE_WIDTH = int(os.getenv("CHANNEL_CYCLE_WIDTH"))
         except:
-            self.CHANNEL_CYCLE_WIDTH = 16       # Width of Channel counters
+            self.CHANNEL_CYCLE_WIDTH = 12       # Width of Channel counters
+
+        # === REGISTER WIDTHS ===
+        # Base widths of the layer registers and of the RTL signals they are combined with.
+        # Every other width is derived from them (see regmap.yaml and OpenEye_FPGA.v).
+        for name, default in {
+            "SIZE_X_WIDTH": 12,         # Sizes and positions in x direction
+            "SIZE_Y_WIDTH": 8,          # Sizes and positions in y direction
+            "FC_SIZE_WIDTH": 20,        # Input size of dense layers
+            "KERNEL_WIDTH": 4,          # Kernel sizes and padding, at most 7
+            "STRIDE_WIDTH": 3,
+            "PE_POS_WIDTH": 8,          # Positions in the iact window of a PE cluster
+            "COMPUTE_CYCLE_WIDTH": 12,  # Cycles to send the iacts of one computation
+            "WGHT_CYCLE_WIDTH": 16,     # Number of filter sets
+            "TRANS_IACT_WIDTH": 24,     # Number of DMA words per layer
+            "TRANS_WGHT_WIDTH": 24,
+            "TRANS_PSUM_WIDTH": 24,
+        }.items():
+            setattr(self, name, int(os.getenv(name) or default))
 
         try:
             self.USE_DSP = int(os.getenv("USE_DSP"))

@@ -98,7 +98,7 @@
 ///   rst_ni              - Asynchronous reset (active low)
 ///   compute_i           - Computation trigger for each PE [PES-1:0]
 ///   enable_stream_i     - Parameter stream enable
-///   data_stream_i       - Configuration parameter data [11:0]
+///   data_stream_i       - Configuration parameter data [CONFIG_WORD_WIDTH-1:0]
 ///
 /// Routing Control:
 ///   iact_choose_i       - Input activation routing control
@@ -185,6 +185,7 @@ module PE_cluster #(
     parameter  PSUM_WORDS             = 32,
     parameter  PE_ROWS                = 3,
     parameter  PE_COLUMNS             = 4,
+    parameter  CONFIG_WORD_WIDTH      = 12,  // Config stream to the PEs
     localparam PES                    = PE_ROWS * PE_COLUMNS
 
 ) (
@@ -221,7 +222,7 @@ module PE_cluster #(
     output [                      PE_COLUMNS-1:0] pe_router_psum_enable_o,
 
     input                                         enable_stream_i,
-    input  [                              12-1:0] data_stream_i,
+    input  [               CONFIG_WORD_WIDTH-1:0] data_stream_i,
 
     // Approach 3: horizontal iact pass-through for systolic GEMM (active when SYSTOLIC_GEMM_EN=1)
     input  [   DATA_IACT_BITWIDTH*PE_ROWS-1:0]   iact_pass_data_i,

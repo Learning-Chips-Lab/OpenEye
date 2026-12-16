@@ -97,9 +97,10 @@
 ///                         Valid data to PE cluster
 
 module router_psum #(
-    parameter integer DATA_WIDTH = 20
+    parameter integer DATA_WIDTH = 20,
+    parameter integer ROUTER_MODE_WIDTH = 3
 ) (
-    input [2:0] router_mode_i,
+    input [ROUTER_MODE_WIDTH-1:0] router_mode_i,
 
     ///SRC Port 0
     output                  ready_src_port_0,

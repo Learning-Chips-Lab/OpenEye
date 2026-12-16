@@ -148,9 +148,10 @@
 
 module router_iact #(
     parameter         LEFT_CLUSTER = 0,
-    parameter integer DATA_WIDTH   = 8
+    parameter integer DATA_WIDTH   = 8,
+    parameter integer ROUTER_MODE_WIDTH = 6
 ) (
-    input  [           5:0] router_mode_i,
+    input  [ROUTER_MODE_WIDTH-1:0] router_mode_i,
     ///SRC Port C
     output                  ready_src_port_0,
     input  [DATA_WIDTH-1:0] data_src_port_0,

@@ -64,7 +64,6 @@ async def _apply_reset(dut):
     dut.delay_psum_glb_i.value = 0
     dut.input_activations_i.value = 0
     dut.kernel_per_pe_cluster_i.value = 0
-    dut.iact_x_line_repetitions_i.value = 0
     dut.kernel_size_y_i.value = 0
     dut.compute_mask_i.value = 0
     dut.iact_choose_i.value = 0

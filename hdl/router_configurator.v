@@ -69,6 +69,9 @@ module router_configurator #(
     parameter ROUTER_MODES_WGHT = 1,
     parameter ROUTER_MODES_PSUM = 3,
 
+    parameter FSM_STATE_WIDTH = 4,
+    parameter CYCLE_WIDTH     = 32,
+
     parameter integer FSM_CEIL_IACT_RTR_CCLS = 1,
     parameter integer FSM_CEIL_WGHT_RTR_CCLS = 1,
     parameter integer FSM_PSUM_RTR_CCLS_C    = DMA_BITWIDTH - (DMA_BITWIDTH % ROUTER_MODES_PSUM)
@@ -81,9 +84,9 @@ module router_configurator #(
     input compute_reg_i,
     input fully_connected_layer_i,
     input [$clog2(CLUSTER_ROWS+1)-1:0] needed_y_cls_reg_i,
-    input [3:0] fsm_current_state_i,
+    input [FSM_STATE_WIDTH-1:0] fsm_current_state_i,
     input enable_dma_i_reg_i,
-    input [32-1:0] fsm_cycle_i,
+    input [CYCLE_WIDTH-1:0] fsm_cycle_i,
     input [DMA_BITWIDTH-1:0] data_dma_i_reg_i,
     input reset_cycle_i,
 
@@ -95,6 +98,8 @@ module router_configurator #(
     // Local register outputs
     output reg [CLUSTERS*NUM_GLB_PSUM-1:0] psum_choose_i_reg_o
 );
+
+  localparam [FSM_STATE_WIDTH-1:0] GET_ROUTER_CONFIG = 2;  // State of the main FSM in OpenEye_FPGA.v
 
   // Loop variables
   integer cc, cr, g;
@@ -149,7 +154,7 @@ module router_configurator #(
             psum_choose_i_reg_o[CLUSTERS*NUM_GLB_PSUM-PSUM_CHOOSE_ROW_BITS+:PSUM_CHOOSE_ROW_BITS] <= {PSUM_CHOOSE_ROW_BITS{1'b0}};
           end
         end
-        if (fsm_current_state_i == 4'd2) begin // GET_ROUTER_CONFIG
+        if (fsm_current_state_i == GET_ROUTER_CONFIG) begin
           if (enable_dma_i_reg_i) begin
             if (fsm_cycle_i < FSM_CEIL_IACT_RTR_CCLS) begin
               for (cc = 0; cc < CLUSTER_COLUMNS; cc = cc + 1) begin

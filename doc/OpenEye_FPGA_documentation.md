@@ -103,13 +103,13 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
 | `max_pooling` | 1 | Pool the quantized results of this layer (2×2, stride 2) |
 | `send_data_out` | 1 | Result goes directly out (vs. looped back as next-layer iact) |
 | `store_in_psum` | 1 | Keep psums internally for further accumulation |
-| `needed_psum_storage_cycles_reg` | 8 | How many PSUM buffer passes before final output |
-| `iact_channel_max_cycles` | 8 | How many iact channel batches per spatial position |
-| `input_activations` | 5 | Number of input activations per MAC cycle |
+| `needed_psum_storage_cycles_reg` | `CHANNEL_CYCLE_WIDTH` | How many PSUM buffer passes before final output |
+| `iact_channel_max_cycles` | `CHANNEL_CYCLE_WIDTH` | How many iact channel batches per spatial position |
+| `input_activations` | `$clog2(IACT_PER_PE+1)` | Number of input activations per MAC cycle |
 | `needed_x_cls_reg` / `needed_y_cls_reg` | 2/4 | Number of cluster columns/rows active |
-| `fc_size_reg` | 12 | FC layer input size |
+| `fc_size_reg` | `FC_SIZE_WIDTH` | FC layer input size |
 | `add_up` | 2 | Extra overlap pixels to pad the iact width |
-| `iact_x_line_repetitions` | 8 | Number of times a horizontal iact line repeats |
+| `iact_x_line_repetitions` | `SIZE_X_WIDTH` | Number of times a horizontal iact line repeats |
 | `choose_iact_buffer_input/output` | log2(`BRANCHES`) | Part of the iact buffer (upper address bits) for the activations / the results of the layer |
 | `psum_delay_reg` | 4 | Pipeline delay through PSUM cluster |
 
@@ -141,7 +141,7 @@ Key ports:
 | Port | Direction | Description |
 |---|---|---|
 | `storage_i` | input | Concatenated read data from all 32 iact RAM cells |
-| `params` | input | 12-bit configuration word: `[11:8]` row-offset, `[7:0]` x-coordinate |
+| `params` | input | Configuration word `{row_offset[ROW_OFFSET_WIDTH-1:0], x[SIZE_X_WIDTH-1:0]}` |
 | `enable_config` | input | Latch `params` into internal registers |
 | `enable_store` | input | Run one store (write into internal FIFO/buffer) |
 | `enable_converter` | input | Run one encode cycle (push data to PE) |
@@ -270,7 +270,38 @@ In `OpenEye_FPGA`, the FIFO wires are initialized but the FIFO instance is not e
 | `ROUTER_MODES_WGHT` | `1` | Bits per weight router entry |
 | `ROUTER_MODES_PSUM` | `3` | Bits per psum router entry |
 
-### 3.5 Derived / Computed Parameters
+### 3.5 Register Width Parameters
+
+Base widths of the layer registers and of all signals that are compared or calculated with them. They are set as environment variables (defaults in `src/open_eye/open_eye_parameters.py`) and used by the RTL and by `test/cocotb_fpga/regmap.yaml`.
+
+| Parameter | Default | Used for |
+|---|---|---|
+| `SIZE_X_WIDTH` | `12` | Sizes and positions in x direction |
+| `SIZE_Y_WIDTH` | `8` | Sizes and positions in y direction |
+| `FC_SIZE_WIDTH` | `20` | Input size of dense layers |
+| `KERNEL_WIDTH` | `4` | Kernel sizes and padding, at most 7 |
+| `STRIDE_WIDTH` | `3` | Stride in x direction |
+| `PE_POS_WIDTH` | `8` | Positions in the iact window of a PE cluster |
+| `COMPUTE_CYCLE_WIDTH` | `12` | Cycles to send the iacts of one computation |
+| `CHANNEL_CYCLE_WIDTH` | `12` | Passes over the input channels |
+| `WGHT_CYCLE_WIDTH` | `16` | Number of filter sets |
+| `CYCLE_WIDTH` | `32` | Computations per layer |
+| `TRANS_IACT_WIDTH`, `TRANS_WGHT_WIDTH`, `TRANS_PSUM_WIDTH` | `24` | Number of DMA words per layer |
+
+All other widths are localparams in `OpenEye_FPGA.v`, derived from these and from the array and memory sizes:
+
+| Localparam | Formula | Used for |
+|---|---|---|
+| `CLUSTER_COUNT_WIDTH` | `$clog2(CLUSTERS+1)` | Number of clusters, kernels per calculation |
+| `CHANNELS_PER_PE_WIDTH` | `$clog2(IACT_ADDR_PER_PE+1)` | Input channels per PE |
+| `FILTERS_WIDTH` | `$clog2(PSUM_PER_PE+1)` | Filters per PE |
+| `CONVERTER_CYCLE_WIDTH` | `SIZE_X_WIDTH + SIZE_Y_WIDTH` | Cycles of the iact converters |
+| `LAST_X_WIDTH`, `POS_Y_WIDTH` | `SIZE_X_WIDTH + 1`, `SIZE_Y_WIDTH + 1` | Positions including the padding |
+| `POS_X_WIDTH` | `max(SIZE_X_WIDTH, FC_SIZE_WIDTH) + 1` | Signed x position, also for dense layers |
+| `ROW_OFFSET_WIDTH` | `$clog2(CLUSTER_ROWS*NUM_GLB_WGHT+1)` | Row offset of the iact converters |
+| `CONCAT_WIDTH` | `BUFFER_WIDTH_IACT + $clog2(IACT_RAM_CELLS)` | Words of a branch in the iact buffer |
+
+### 3.6 Derived / Computed Parameters
 
 | Parameter | Formula | Description |
 |---|---|---|
@@ -349,28 +380,28 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 |---|---|
 | `needed_cycles_reg[17:0]` | Total iteration count until computation complete |
 | `needed_x_cls_reg[1:0]`, `needed_y_cls_reg[3:0]` | Active cluster grid size |
-| `needed_iact_cycles_reg[3:0]` | Iact router broadcast cycles per position |
+| `needed_iact_cycles_reg[PE_POS_WIDTH-1:0]` | Iact router broadcast cycles per position |
 | `filters_reg[5:0]` | Output filters per PE batch |
 | `iact_addr_len_reg`, `wght_addr_len_reg` | SPad address lengths |
 | `kernel_size[3:0]` | Kernel spatial size |
-| `stride_x[2:0]` | Convolution stride in x |
-| `iact_last_x[11:0]`, `iact_last_y[8:0]` | Last column / row of the iact sweep in `CONVERT_IACT`, padding included |
-| `psum_x_add_up[11:0]` | Columns read from the psum buffer per output row; those beyond `psum_size_x` are dropped |
+| `stride_x[STRIDE_WIDTH-1:0]` | Convolution stride in x |
+| `iact_last_x[SIZE_X_WIDTH:0]`, `iact_last_y[SIZE_Y_WIDTH:0]` | Last column / row of the iact sweep in `CONVERT_IACT`, padding included |
+| `psum_x_add_up[SIZE_X_WIDTH-1:0]` | Columns read from the psum buffer per output row; those beyond `psum_size_x` are dropped |
 | `skipIact_reg`, `skipWght_reg`, `skipPsum_reg` | Phase-skip flags |
 | `wght_cycles_reg[7:0]` | Weight streaming cycles |
 | `input_activations[4:0]` | Activations per PE MAC cycle |
-| `iact_size_x[7:0]`, `iact_size_y[7:0]` | Feature map dimensions |
-| `iact_channels_per_pe[7:0]` | Channels in this PE batch |
-| `iact_channel_max_cycles[7:0]` | Total channel batches |
-| `kernels_per_calc[4:0]` | Filters calculated simultaneously |
-| `y_lines_per_calc[3:0]` | Output rows per calculation |
-| `iact_x_line_repetitions[7:0]` | Repetitions of each x-line |
+| `iact_size_x[SIZE_X_WIDTH-1:0]`, `iact_size_y[SIZE_Y_WIDTH-1:0]` | Feature map dimensions |
+| `iact_channels_per_pe[CHANNELS_PER_PE_WIDTH-1:0]` | Channels in this PE batch |
+| `iact_channel_max_cycles[CHANNEL_CYCLE_WIDTH-1:0]` | Total channel batches |
+| `kernels_per_calc[CLUSTER_COUNT_WIDTH-1:0]` | Filters calculated simultaneously |
+| `y_lines_per_calc[SIZE_Y_WIDTH-1:0]` | Output rows per calculation |
+| `iact_x_line_repetitions[SIZE_X_WIDTH-1:0]` | Repetitions of each x-line |
 | `fully_connected_layer` | FC mode flag |
 | `max_pooling` | Max-pool mode flag |
 | `store_in_psum` | Keep psums for further iterations |
 | `send_data_out` | Send results directly out (vs. loop back) |
-| `needed_psum_storage_cycles_reg[7:0]` | PSUM buffer passes |
-| `fc_size_reg[11:0]` | FC layer input length |
+| `needed_psum_storage_cycles_reg[CHANNEL_CYCLE_WIDTH-1:0]` | PSUM buffer passes |
+| `fc_size_reg[FC_SIZE_WIDTH-1:0]` | FC layer input length |
 | `output_cycles[7:0]` | Output buffer read cycles |
 | `add_up[2:0]` | Extra overlap columns |
 | `choose_iact_buffer_input/output` | Part of the iact buffer (upper address bits), see 9.3 |
@@ -424,12 +455,12 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 
 | Signal | Type | Description |
 |---|---|---|
-| `iact_converter_params_reg[CC][CR][11:0]` | reg | Packed {row_offset, x} config per converter |
+| `iact_converter_params_reg[CC][CR][CONVERTER_PARAMS_WIDTH-1:0]` | reg | Packed {row_offset, x} config per converter |
 | `iact_converter_en_cfg_reg[CC][CR]` | reg | Pulse to latch params into converter |
 | `iact_converter_en_store_reg[CC][CR]` | reg | Enable one store step in converter |
 | `iact_converter_en_enc_reg[CC][CR]` | reg | Enable one encode step in converter |
 | `iact_converter_ready_w[CC][CR]` | wire | Converter has finished current batch |
-| `iact_converter_max_cycles[7:0]` | reg | Total y-line cycles including kernel overlap |
+| `iact_converter_max_cycles[CONVERTER_CYCLE_WIDTH-1:0]` | reg | Total y-line cycles including kernel overlap |
 | `min_standing_cycles[7:0]` | reg | Minimum cycles a row must remain active |
 | `iact_converter_cycles[7:0]` | reg | Current y-position counter |
 | `iact_converter_params_enable` | reg | Gate signal for param FSM |
@@ -440,10 +471,10 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 
 | Signal | Type | Description |
 |---|---|---|
-| `fsm_iact_params[7:0]` | reg | Countdown: remaining param slots to configure |
+| `fsm_iact_params[SIZE_X_WIDTH-1:0]` | reg | Countdown: remaining param slots to configure |
 | `fsm_iact_params_y_line[7:0]` | reg | Current y-line index in the param sweep |
 | `fsm_iact_params_kernel[7:0]` | reg | Current filter kernel index in the param sweep |
-| `iact_converter_x[7:0]` | reg | X start coordinate for the current converter config |
+| `iact_converter_x[SIZE_X_WIDTH-1:0]` | reg | X start coordinate for the current converter config |
 | `fsm_row[clog2(CLUSTER_ROWS+1)-1:0]` | reg | Target cluster row for the current param write |
 | `fsm_row_offset[clog2(CLUSTER_ROWS+1)-1:0]` | reg | Base row offset cycling within `needed_y_cls_reg` |
 | `param_array_reg[CLUSTERS-1:0]` | reg | Bitmask: which clusters receive a config event |
@@ -492,7 +523,7 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `psum_ready_i_reg` | reg | Ready signals fed into OpenEye_Parallel psum input |
 | `psum_transmitted` | reg | Flag: psums have been sent into OpenEye_Parallel |
 | `results_ready` | reg | Local flag: all PE outputs are available |
-| `storage_cycles[7:0]` | reg | Counts how many iterations have been stored |
+| `storage_cycles[CHANNEL_CYCLE_WIDTH-1:0]` | reg | Counts how many iterations have been stored |
 | `finished_cycles_psum[19:0]` | reg | Total psum output iterations done |
 | `last_data` / `last_data_reg` / `last_data_o` | reg | Last-data signaling chain |
 
@@ -750,7 +781,7 @@ Manages the iteration counters used in `WAIT_FOR_RESULTS` / `RECEIVE_PSUMS_TO_IA
 
 Distributes spatial parameters to each `iact_stream_constructor`:
 - Computes `iact_converter_x` by iterating over all cluster columns, rows, kernel indices, and y-lines
-- On each iteration: writes a 12-bit params word `{row_offset[3:0], x[7:0]}` to `iact_converter_params_reg[col][row]` and pulses `iact_converter_en_cfg_reg`
+- On each iteration: writes the params word `{row_offset[ROW_OFFSET_WIDTH-1:0], x[SIZE_X_WIDTH-1:0]}` to `iact_converter_params_reg[col][row]` and pulses `iact_converter_en_cfg_reg`
 - Manages `param_array_reg` bitmask to select which clusters get updated
 - During `GET_WGHT` or `GET_IACT`: sweeps over all clusters; during `CONVERT_IACT`: updates in lock-step with the encoding loop
 

@@ -125,7 +125,11 @@ module OpenEye_Cluster #(
     parameter IACT_MEM_ADDR_BITS  = $clog2(IACT_MEM_ADDR_WORDS),
     parameter PSUM_MEM_ADDR_WORDS = 384,
     parameter PSUM_MEM_ADDR_BITS  = $clog2(PSUM_MEM_ADDR_WORDS),
-    parameter DEPTHWISE_ENABLED   = 0
+    parameter DEPTHWISE_ENABLED   = 0,
+    parameter ROUTER_MODES_IACT   = 6,
+    parameter ROUTER_MODES_PSUM   = 3,
+    parameter CONFIG_WORD_WIDTH   = 12,  // Config stream to the PEs
+    parameter PSUM_DELAY_WIDTH    = 6
 ) (
     input                                  clk_i,
     input                                  rst_ni,
@@ -222,9 +226,9 @@ module OpenEye_Cluster #(
     output [                    NUM_GLB_PSUM-1:0] ready_src_bottom_psum,
 
     input                                         enable_stream_i,
-    input [                                 11:0] data_stream_i,
+    input [                CONFIG_WORD_WIDTH-1:0] data_stream_i,
 
-    input [                                  3:0] delay_psum_glb_i,
+    input [                 PSUM_DELAY_WIDTH-1:0] delay_psum_glb_i,
     input                                         dw_mode
 );
   ///#######################
@@ -286,7 +290,8 @@ module OpenEye_Cluster #(
       .NUM_GLB_IACT       (NUM_GLB_IACT),
 
       .PE_ROWS   (PE_ROWS),
-      .PE_COLUMNS(PE_COLUMNS)
+      .PE_COLUMNS(PE_COLUMNS),
+      .CONFIG_WORD_WIDTH(CONFIG_WORD_WIDTH)
   ) pe_cluster (
       .clk_i        (clk_i),
       .rst_ni       (rst_n),
@@ -442,7 +447,8 @@ module OpenEye_Cluster #(
   generate
     for (r = 0; r < NUM_GLB_PSUM; r = r + 1) begin : delay_cluster_gen
       delay_cluster #(
-          .DATA_BITWIDTH(TRANS_BITWIDTH_PSUM)
+          .DATA_BITWIDTH(TRANS_BITWIDTH_PSUM),
+          .DELAY_WIDTH  (PSUM_DELAY_WIDTH)
       ) delay_cluster (
           .clk_i (clk_i),
           .rst_ni(rst_n),
@@ -502,9 +508,10 @@ module OpenEye_Cluster #(
       for (i = 0; i < NUM_GLB_IACT; i = i + 1) begin : number_gen
         router_iact #(
             .LEFT_CLUSTER(LEFT_CLUSTER),
-            .DATA_WIDTH  (TRANS_BITWIDTH_IACT)
+            .DATA_WIDTH  (TRANS_BITWIDTH_IACT),
+            .ROUTER_MODE_WIDTH(ROUTER_MODES_IACT)
         ) router_iact (
-            .router_mode_i(router_mode_iact_i[6*(i+1)-1:6*i]),
+            .router_mode_i(router_mode_iact_i[ROUTER_MODES_IACT*(i+1)-1:ROUTER_MODES_IACT*i]),
             ///SRC Port 0
             ///Conncet to: GLB
             .ready_src_port_0(glb_cluster_iact_ready[i]),
@@ -572,9 +579,10 @@ module OpenEye_Cluster #(
     end else begin : router_psum_gen
       for (j = 0; j < NUM_GLB_PSUM; j = j + 1) begin : number_gen
         router_psum #(
-            .DATA_WIDTH(TRANS_BITWIDTH_PSUM)
+            .DATA_WIDTH(TRANS_BITWIDTH_PSUM),
+            .ROUTER_MODE_WIDTH(ROUTER_MODES_PSUM)
         ) router_psum (
-            .router_mode_i(router_mode_psum_i[3*(j+1)-1:3*j]),
+            .router_mode_i(router_mode_psum_i[ROUTER_MODES_PSUM*(j+1)-1:ROUTER_MODES_PSUM*j]),
             ///SRC Port 0
             ///Conncet to: GLB
             .ready_src_port_0(glb_cluster_psum_ready_r[j]),

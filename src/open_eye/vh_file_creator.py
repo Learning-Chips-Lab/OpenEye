@@ -125,7 +125,22 @@ def create_vh_file(openeye_parameter: object, filename: str = 'parameters.vh',
             txt_file.write(f"parameter DEPTHWISE_ENABLED = {openeye_parameter.DEPTHWISE_ENABLED},\n")
             txt_file.write(f"parameter MAX_POOLING = {openeye_parameter.MAX_POOLING},\n")
             txt_file.write(f"parameter AVERAGE_POOLING = {openeye_parameter.AVERAGE_POOLING},\n")
-            
+            txt_file.write(f"parameter CHANNEL_CYCLE_WIDTH = {openeye_parameter.CHANNEL_CYCLE_WIDTH},\n")
+            txt_file.write(f"parameter SIZE_X_WIDTH = {openeye_parameter.SIZE_X_WIDTH},\n")
+            txt_file.write(f"parameter SIZE_Y_WIDTH = {openeye_parameter.SIZE_Y_WIDTH},\n")
+            txt_file.write(f"parameter FC_SIZE_WIDTH = {openeye_parameter.FC_SIZE_WIDTH},\n")
+            txt_file.write(f"parameter KERNEL_WIDTH = {openeye_parameter.KERNEL_WIDTH},\n")
+            txt_file.write(f"parameter STRIDE_WIDTH = {openeye_parameter.STRIDE_WIDTH},\n")
+            txt_file.write(f"parameter PE_POS_WIDTH = {openeye_parameter.PE_POS_WIDTH},\n")
+            txt_file.write(f"parameter COMPUTE_CYCLE_WIDTH = {openeye_parameter.COMPUTE_CYCLE_WIDTH},\n")
+            txt_file.write(f"parameter WGHT_CYCLE_WIDTH = {openeye_parameter.WGHT_CYCLE_WIDTH},\n")
+            txt_file.write(f"parameter TRANS_IACT_WIDTH = {openeye_parameter.TRANS_IACT_WIDTH},\n")
+            txt_file.write(f"parameter TRANS_WGHT_WIDTH = {openeye_parameter.TRANS_WGHT_WIDTH},\n")
+            txt_file.write(f"parameter TRANS_PSUM_WIDTH = {openeye_parameter.TRANS_PSUM_WIDTH},\n")
+            txt_file.write(f"parameter IACT_PER_PE = {openeye_parameter.Iacts_per_PE},\n")
+            txt_file.write(f"parameter IACT_ADDR_PER_PE = {openeye_parameter.Iacts_Addr_per_PE},\n")
+            txt_file.write(f"parameter WGHT_ADDR_PER_PE = {openeye_parameter.Wghts_Addr_per_PE},\n")
+            txt_file.write(f"parameter PSUM_PER_PE = {openeye_parameter.Psums_per_PE},\n")
     else:
         with open(filename, 'w') as txt_file:
             txt_file.write(f"parameter PARALLEL_MACS = {openeye_parameter.PARALLEL_MACS},\n")

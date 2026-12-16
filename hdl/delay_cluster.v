@@ -49,7 +49,7 @@
 ///     ready_o  - Delayed ready signal
 ///
 ///   Configuration:
-///     delay_psum_glb_i[3:0] - Delay amount selection (0-8 cycles)
+///     delay_psum_glb_i      - Delay amount selection (0-8 cycles)
 ///
 /// Implementation Notes:
 ///   - Uses wide shift registers for efficient delay implementation
@@ -63,7 +63,8 @@
 ///
 
 module delay_cluster #(
-    parameter integer DATA_BITWIDTH = 20
+    parameter integer DATA_BITWIDTH = 20,
+    parameter integer DELAY_WIDTH   = 6
 ) (
     input                       clk_i,
     input                       rst_ni,
@@ -75,7 +76,7 @@ module delay_cluster #(
     output reg [DATA_BITWIDTH-1:0] data_o,
     output reg                     enable_o,
     output reg                     ready_o,
-    input [3:0]                    delay_psum_glb_i
+    input [DELAY_WIDTH-1:0]                    delay_psum_glb_i
 );
 
   // Delay stages (8 stages for 0-8 cycles)

@@ -186,13 +186,13 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
      - 2/4
      - Number of cluster columns/rows active
    * - ``fc_size_reg``
-     - 12
+     - ``FC_SIZE_WIDTH``
      - FC layer input size
    * - ``add_up``
      - 2
      - Extra overlap pixels to pad the iact width
    * - ``iact_x_line_repetitions``
-     - 8
+     - ``SIZE_X_WIDTH``
      - Number of times a horizontal iact line repeats
    * - ``choose_iact_buffer_input/output``
      - 1
@@ -244,7 +244,7 @@ Key ports:
      - Concatenated read data from all 32 iact RAM cells
    * - ``params``
      - input
-     - 12-bit configuration word: ``[11:8]`` row-offset, ``[7:0]`` x-coordinate
+     - Configuration word: row offset (upper bits) and x-coordinate (``SIZE_X_WIDTH`` bits)
    * - ``enable_config``
      - input
      - Latch ``params`` into internal registers

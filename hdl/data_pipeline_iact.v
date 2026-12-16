@@ -224,13 +224,13 @@ module data_pipeline_iact #(
   //   Incremented every enable_i cycle.  Compared against
   //   (data_storage_1 + first_spad_max_i) to decide when first_spad_addr_o
   //   should advance to the next first-SPAD slot.
-  reg  [                          4-1 : 0] transmission_counter;
+  reg  [              FIRST_SPAD_DATA-1:0] transmission_counter;
 
   // transmission_counter_delay: one-cycle delayed copy of transmission_counter.
   //   Packed into second_spad_data_o[SECOND_SPAD_DATA-1:SECOND_PAYLOAD_WIDTH]
   //   as the position tag so the MAC engine knows which weight position each
   //   non-zero value corresponds to.
-  reg  [                          4-1 : 0] transmission_counter_delay;
+  reg  [              FIRST_SPAD_DATA-1:0] transmission_counter_delay;
 
   // overhead_reg: running count of non-zero second-SPAD entries written so far.
   //   Written into first_spad_data_o (as overhead_reg + 1) each time a

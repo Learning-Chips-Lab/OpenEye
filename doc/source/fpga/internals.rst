@@ -58,17 +58,17 @@ and remain stable during computation:
      - Weight streaming cycles
    * - ``input_activations[4:0]``
      - Activations per PE MAC cycle
-   * - ``iact_size_x[7:0]``, ``iact_size_y[7:0]``
+   * - ``iact_size_x[SIZE_X_WIDTH-1:0]``, ``iact_size_y[SIZE_Y_WIDTH-1:0]``
      - Feature map dimensions
-   * - ``iact_channels_per_pe[7:0]``
+   * - ``iact_channels_per_pe[CHANNELS_PER_PE_WIDTH-1:0]``
      - Channels in this PE batch
-   * - ``iact_channel_max_cycles[7:0]``
+   * - ``iact_channel_max_cycles[CHANNEL_CYCLE_WIDTH-1:0]``
      - Total channel batches
-   * - ``kernels_per_calc[4:0]``
+   * - ``kernels_per_calc[CLUSTER_COUNT_WIDTH-1:0]``
      - Filters calculated simultaneously
-   * - ``y_lines_per_calc[3:0]``
+   * - ``y_lines_per_calc[SIZE_Y_WIDTH-1:0]``
      - Output rows per calculation
-   * - ``iact_x_line_repetitions[7:0]``
+   * - ``iact_x_line_repetitions[SIZE_X_WIDTH-1:0]``
      - Repetitions of each x-line
    * - ``fully_connected_layer``
      - FC mode flag

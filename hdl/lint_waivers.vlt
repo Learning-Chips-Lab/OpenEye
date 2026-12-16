@@ -38,9 +38,9 @@ lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Cluster.v" -match "*'af_cluster_mode
 lint_off -rule UNUSEDPARAM -file "*PE_cluster.v" -match "*'DATA_WGHT_OVERHEAD'*"
 // Port of delay_cluster that is not read inside the module.
 lint_off -rule UNUSEDSIGNAL -file "*delay_cluster.v" -match "*'delay_psum_glb_i'*"
-// The PE only decodes the low 9 bits of the 12 bit config stream word.
+// The PE only stores the lower CONFIG_FIELD_WIDTH bits of a config stream word.
 lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'data_stream_i'*"
-// Bits 25:22 of the config stream (iact_x_line_repetitions) are sent but not read by the PE.
+// The fields of the config stream do not fill the words completely.
 lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'stream_data'*"
 // Documented implementation hint of the RAM wrapper for physical implementations.
 lint_off -rule UNUSEDPARAM -file "*RAM_DP_RW.v" -match "*'Implementation'*"
@@ -124,7 +124,6 @@ lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'offset_out_trace'*
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'exp_out_trace'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'mant_out_trace'*"
 // Register or sum is wider than the part that is needed.
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'kernel_per_pe_cluster_reg'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'fsm_iact_params_next'*"
 lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'packed_shift'*"
 lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_0'*"

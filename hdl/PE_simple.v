@@ -59,6 +59,17 @@ module PE_simple #(
     parameter integer TRANS_BITWIDTH_WGHT = 24,
 
     parameter integer NUM_GLB_IACT = 3,
+    parameter integer CONFIG_WORD_WIDTH = 12,
+
+    // Fields of the config stream
+    localparam integer FILTERS_WIDTH           = $clog2(PSUM_ADDR),
+    localparam integer CHANNELS_WIDTH          = 4,
+    localparam integer STRIDE_WIDTH            = 3,
+    localparam integer WGHT_LEN_WIDTH          = 8,
+    localparam integer REPETITIONS_WIDTH       = 4,
+    localparam integer CONFIG_STATE_WIDTH      = 2,
+    localparam integer FSM_STATE_WIDTH         = 4,
+    localparam integer EXT_WIDTH               = 32,  // Operands that are combined with integer parameters
 
     localparam integer IACT_ADDR_DATA          = $clog2(IACT_DATA_ADDR),
     localparam integer WGHT_ADDR_DATA          = $clog2(WGHT_DATA_ADDR),
@@ -101,7 +112,7 @@ module PE_simple #(
     input                                              psum_ready_i,
     input                                              compute_i,
     input                                              enable_stream_i,
-    input      [                                 11:0] data_stream_i,
+    input      [                CONFIG_WORD_WIDTH-1:0] data_stream_i,
     input      [          DATA_IACT_BITWIDTH-1:0]      iact_pass_data_i,
     input                                              iact_pass_enable_i,
     output                                             iact_pass_ready_o,
@@ -113,18 +124,18 @@ module PE_simple #(
   // =========================================================================
   // FSM state encoding
   // =========================================================================
-  localparam [3:0]
-    IDLE             = 4'd0,
-    LOADING_1        = 4'd1,
-    CALCULATING      = 4'd2,
-    WAIT_TO_SEND_PSUM = 4'd3,
-    SEND_PSUM        = 4'd4;
+  localparam [FSM_STATE_WIDTH-1:0]
+    IDLE             = 0,
+    LOADING_1        = 1,
+    CALCULATING      = 2,
+    WAIT_TO_SEND_PSUM = 3,
+    SEND_PSUM        = 4;
 
-  localparam [1:0]
-    FIRST_PARAMS  = 2'd0,
-    SECOND_PARAMS = 2'd1,
-    THIRD_PARAMS  = 2'd2,
-    FOURTH_PARAMS = 2'd3;
+  localparam [CONFIG_STATE_WIDTH-1:0]
+    FIRST_PARAMS  = 0,
+    SECOND_PARAMS = 1,
+    THIRD_PARAMS  = 2,
+    FOURTH_PARAMS = 3;
 
   // =========================================================================
   // Scratch-pad memories (simple Verilog arrays)
@@ -137,20 +148,20 @@ module PE_simple #(
   // =========================================================================
   // Configuration registers
   // =========================================================================
-  reg [1:0]                          current_state_stream;
+  reg [CONFIG_STATE_WIDTH-1:0]                          current_state_stream;
   reg [IACT_DATA_ADDR_BITWIDTH-1:0]  iact_addr_max_reg;
   reg [WGHT_DATA_ADDR_BITWIDTH-1:0]  wght_addr_max_reg;
-  reg [4:0]                          filters_reg_M0;
-  reg [3:0]                          channel_reg_C0;
-  reg [2:0]                          stride_reg;
+  reg [FILTERS_WIDTH-1:0]                          filters_reg_M0;
+  reg [CHANNELS_WIDTH-1:0]                          channel_reg_C0;
+  reg [STRIDE_WIDTH-1:0]                          stride_reg;
   reg                                data_mode_reg;
   reg [$clog2(DATA_PSUM_BITWIDTH)-1:0] fraction_bit_reg;
-  reg [3:0]                          iact_x_line_repetitions;
+  reg [REPETITIONS_WIDTH-1:0]                          iact_x_line_repetitions;
 
   // =========================================================================
   // Compute FSM state
   // =========================================================================
-  reg [3:0] current_state_computing;
+  reg [FSM_STATE_WIDTH-1:0] current_state_computing;
 
   // =========================================================================
   // Data-loaded flags
@@ -169,7 +180,7 @@ module PE_simple #(
   wire [TRANS_BITWIDTH_IACT-1:0] sel_iact_data;
   wire                            sel_iact_enable;
 
-  wire [31:0] iact_select_index = {{(32-$clog2(NUM_GLB_IACT+1)){1'b0}}, iact_select_i} - 1;
+  wire [EXT_WIDTH-1:0] iact_select_index = {{(EXT_WIDTH-$clog2(NUM_GLB_IACT+1)){1'b0}}, iact_select_i} - 1;
   assign sel_iact_data   = (iact_select_i == 0) ? {TRANS_BITWIDTH_IACT{1'b0}}
                          : iact_data_i[iact_select_index*TRANS_BITWIDTH_IACT +: TRANS_BITWIDTH_IACT];
   assign sel_iact_enable = (iact_select_i == 0) ? 1'b0
@@ -219,11 +230,11 @@ module PE_simple #(
   // The PARALLEL_MACS lanes are unpacked into consecutive SPad addresses so that
   // wght_data_spad[k] holds the k-th weight in row-major (i*M0 + m) order.
   reg [WGHT_DATA_ADDR_BITWIDTH-1:0] wght_spad_waddr;
-  wire [31:0] wght_spad_waddr_ext  = {{(32-WGHT_DATA_ADDR_BITWIDTH){1'b0}}, wght_spad_waddr};
-  wire [31:0] wght_spad_waddr_next = wght_spad_waddr_ext + PARALLEL_MACS;
+  wire [EXT_WIDTH-1:0] wght_spad_waddr_ext  = {{(EXT_WIDTH-WGHT_DATA_ADDR_BITWIDTH){1'b0}}, wght_spad_waddr};
+  wire [EXT_WIDTH-1:0] wght_spad_waddr_next = wght_spad_waddr_ext + PARALLEL_MACS;
   reg [WGHT_DATA_ADDR_BITWIDTH-1:0] wght_load_cnt;   // counts received words
 
-  wire [31:0] wght_addr_max_ext = {24'b0, data_stream_i[8:1]};
+  wire [EXT_WIDTH-1:0] wght_addr_max_ext = {{(EXT_WIDTH-WGHT_LEN_WIDTH){1'b0}}, data_stream_i[1+:WGHT_LEN_WIDTH]};
   integer wl;
   always @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -273,13 +284,13 @@ module PE_simple #(
     end else begin
       case (current_state_stream)
         FIRST_PARAMS: if (enable_stream_i) begin
-          stride_reg            <= data_stream_i[11:9];
+          stride_reg            <= data_stream_i[CONFIG_WORD_WIDTH-1-:STRIDE_WIDTH];
           wght_addr_max_reg     <= wght_addr_max_ext[WGHT_DATA_ADDR_BITWIDTH-1:0];
           current_state_stream  <= SECOND_PARAMS;
         end
         SECOND_PARAMS: if (enable_stream_i) begin
-          filters_reg_M0        <= data_stream_i[11:7];
-          channel_reg_C0        <= data_stream_i[6:3];
+          filters_reg_M0        <= data_stream_i[CONFIG_WORD_WIDTH-1-:FILTERS_WIDTH];
+          channel_reg_C0        <= data_stream_i[3+:CHANNELS_WIDTH];
           current_state_stream  <= THIRD_PARAMS;
         end
         THIRD_PARAMS: if (enable_stream_i) begin
@@ -288,8 +299,8 @@ module PE_simple #(
           current_state_stream  <= FOURTH_PARAMS;
         end
         FOURTH_PARAMS: if (enable_stream_i) begin
-          fraction_bit_reg        <= data_stream_i[5:1];
-          iact_x_line_repetitions <= data_stream_i[9:6];
+          fraction_bit_reg        <= data_stream_i[1+:$clog2(DATA_PSUM_BITWIDTH)];
+          iact_x_line_repetitions <= data_stream_i[6+:REPETITIONS_WIDTH];
           current_state_stream    <= FIRST_PARAMS;
         end
         default: current_state_stream <= FIRST_PARAMS;
@@ -304,7 +315,7 @@ module PE_simple #(
   //              inner over output channel m (0..filters_reg_M0-1).
   // Each cycle issues one MAC: psum[m] += iact[i] * wght[i*M0 + m].
   reg [IACT_DATA_ADDR_BITWIDTH-1:0] i_idx;        // contraction index
-  reg [4:0]                          m_idx;        // output-channel index
+  reg [FILTERS_WIDTH-1:0]                          m_idx;        // output-channel index
   reg [WGHT_DATA_ADDR_BITWIDTH-1:0]  wght_flat;    // i*M0 + m, running pointer
   reg [PSUM_ADDR_BITWIDTH-1:0]       psum_send_addr;
 
@@ -330,7 +341,7 @@ module PE_simple #(
   wire signed [DATA_WGHT_BITWIDTH-1:0]  wght_signed = $signed(wght_val_pipe);
   wire signed [DATA_PSUM_BITWIDTH-1:0]  mac_out     = iact_signed * wght_signed;
 
-  wire [4:0] m_max = (filters_reg_M0 == 0) ? 5'd0 : filters_reg_M0 - 5'd1;
+  wire [FILTERS_WIDTH-1:0] m_max = (filters_reg_M0 == 0) ? 0 : filters_reg_M0 - 1;
 
   integer p;
   always @(posedge clk_i or negedge rst_ni) begin
