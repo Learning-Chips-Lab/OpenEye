@@ -38,8 +38,6 @@ and remain stable during computation:
      - Total iteration count until computation complete
    * - ``needed_y_cls_reg``
      - Cluster rows per kernel
-   * - ``needed_iact_cycles_reg[3:0]``
-     - Iact router broadcast cycles per position
    * - ``filters_reg[5:0]``
      - Output filters per PE batch
    * - ``kernel_size[3:0]``

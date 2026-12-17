@@ -402,7 +402,6 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 |---|---|
 | `needed_cycles_reg[17:0]` | Total iteration count until computation complete |
 | `needed_y_cls_reg` | Cluster rows per kernel |
-| `needed_iact_cycles_reg[PE_POS_WIDTH-1:0]` | Iact router broadcast cycles per position |
 | `filters_reg[5:0]` | Output filters per PE batch |
 | `kernel_size[3:0]` | Kernel spatial size |
 | `stride_x[STRIDE_WIDTH-1:0]` | Convolution stride in x |
@@ -418,6 +417,14 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `iact_x_line_repetitions[SIZE_X_WIDTH-1:0]` | Repetitions of each x-line |
 | `fully_connected_layer` | FC mode flag |
 | `max_pooling` | Max-pool mode flag |
+| `iact_x_step[SIZE_X_WIDTH-1:0]` | Distance of two parts of an input row stored in one `iact_stream_constructor` |
+| `iact_rot_x_inc[SIZE_X_WIDTH-1:0]` | x offset of the next cluster row of a package (iact rotation over parts) |
+| `row_offset_last[ROW_OFFSET_WIDTH-1:0]` | `fsm_row_offset` of the last cluster row of a package |
+| `iact_converter_x_inc`, `iact_x_wrap` | Step of the x origin of the constructors; it wraps when the next step reaches `iact_x_wrap` |
+| `fc_readout_required[FC_READOUT_WIDTH-1:0]` | Clocks until the last FC row has written its input SPad (register `fc_readout_cycles`) |
+| `iact_cycle_mod_last`, `iact_values_per_transmit` | Last iact router window and activations of one stored window in `iact_stream_constructor` |
+
+The last group are products of per-layer values. The RTL does not multiply values that are fixed during a layer; the host computes them (`with_derived_registers` in `layer_mapper.py`).
 | `store_in_psum` | Keep psums for further iterations |
 | `send_data_out` | Send results directly out (vs. loop back) |
 | `needed_psum_storage_cycles_reg[CHANNEL_CYCLE_WIDTH-1:0]` | PSUM buffer passes |
@@ -644,6 +651,7 @@ Receives all router mode vectors. Actions:
   - **If `fsm_cycle < FSM_CEIL_IACT_RTR_CCLS`:** Unpacks IACT router modes from DMA word into `router_mode_iact`. Each word carries `DMA_BITWIDTH/ROUTER_MODES_IACT = 64/6 ≈ 10` router entries.
   - **If `fsm_cycle < FSM_CEIL_IACT_RTR_CCLS + FSM_CEIL_WGHT_RTR_CCLS`:** Unpacks WGHT router modes.
   - **Else:** Unpacks PSUM router modes.
+  - `router_configurator.v` keeps the bit position of the current DMA word in the modes of each data path as a running sum (`iact/wght/psum_mode_pos`, one step of `(DMA_BITWIDTH / ROUTER_MODES) * ROUTER_MODES` bits per word) instead of multiplying `fsm_cycle`.
   - At last word: compute `fsm_psum_limit`; transition to `GET_IACT` (or `GET_WGHT` if `skipIact_reg`)
 
 #### `GET_IACT` (3)
@@ -919,7 +927,7 @@ A kernel with more columns than a cluster has PE rows spans a package of `n = ne
 
 With the layer register `iact_rotation` the rows take turns:
 
-- Row k of a package stores only the parts k, k + n, k + 2n, ... of every input row. It starts at `x_start + k * iact_x_pos_inc` and steps by `n * iact_x_pos_inc`, so every constructor RAM holds about 1/n of the data and more input rows fit before a layer has to be split into tiles.
+- Row k of a package stores only the parts k, k + n, k + 2n, ... of every input row. It starts at `x_start + k * iact_rot_x_inc` (a running sum in Process 3) and steps by `iact_x_step` (n times the distance of two parts, computed by the host), so every constructor RAM holds about 1/n of the data and more input rows fit before a layer has to be split into tiles.
 - A counter (`g_iact_rotation` in `OpenEye_FPGA.v`) counts the computations: channel groups (`iact_channel_max_cycles`), filter sets (`needed_wght_cycles`) and parts of an input row (`iact_x_line_repetitions`). The sending row is `part & (n - 1)`; `n` must be a power of two. The turn changes 8 cycles after the last iacts of a computation were sent.
 - Only the sending constructor reads its RAM and steps its read PAGU; the others select the PEs of their cluster (`iact_choose`) as before.
 - If an input row has only one part (`iact_x_line_repetitions = 1`), the rows take turns per channel group instead: row k stores only the channel groups k, k + n, ... and the sending row is `group & (n - 1)`. All rows store the same columns. While `CONVERT_IACT` sweeps over the input, `store_group` counts the channel group of the activation in `iact_input_window_q` (one sweep per channel pair, `(iact_channels_per_pe + 1) / 2` pairs per group); a constructor stores the words of its own groups only (`store_i`). The number of channel groups must be a multiple of n.

@@ -95,7 +95,10 @@ module iact_stream_constructor #(
     output reg [       (PES*$clog2(NUM_GLB_IACT+1))-1:0] iact_choose_o,
     input signed [                     SIZE_X_WIDTH-1:0] iact_x_add_up,
     input      [                     CHANNELS_WIDTH-1:0] iact_channels_per_pe_i,
-    input      [                       PE_POS_WIDTH-1:0] needed_iact_router_cycles_i,
+    // Computed by the host: (router cycles - 1) * NUM_GLB_IACT, and the activations of one stored window
+    // (router cycles * NUM_GLB_IACT, FC: channels / 2 * PE_Y)
+    input      [                       PE_POS_WIDTH-1:0] cycle_mod_last_i,
+    input      [                       SIZE_X_WIDTH-1:0] values_per_transmit_i,
     input      [                       KERNEL_WIDTH-1:0] wght_size_x_i,
     input      [                       STRIDE_WIDTH-1:0] stride_x_i,
     input                                                fully_connected_i,
@@ -317,7 +320,7 @@ module iact_stream_constructor #(
                 ((ram_inc_counter + 1) % MAX_CHANNELS_IACT_GLB == MAX_CHANNELS_IACT_GLB - 1)) begin
               if ((single_channel && (ram_inc_counter != {CHANNELS_WIDTH{1'b1}})) || (ram_inc_counter == 0)) begin
                   current_iact_cycle_mod_reg <= current_iact_cycle_mod_reg + NUM_GLB_IACT;
-                  if (current_iact_cycle_mod_reg == (needed_iact_router_cycles_i - 1) * NUM_GLB_IACT) begin
+                  if (current_iact_cycle_mod_reg == cycle_mod_last_i) begin
                     current_iact_cycle_mod_reg <= 0;
                   end
               end
@@ -369,7 +372,6 @@ module iact_stream_constructor #(
         end
       end
     end
-reg [SIZE_X_WIDTH-1:0] iact_values_per_cluster_transmit;
 wire [SIZE_X_WIDTH-1:0] next_x_value_add;
 assign next_x_value_add = x_range_lower_bound + x_pos_inc;
 
@@ -391,7 +393,6 @@ reg enable_write_to_storage;
         ram_wr_en                     <= 0;
         wght_size_x                   <= 0;
         x_pos_in_w_cycle              <= 0;
-        iact_values_per_cluster_transmit <= 0;
         for (r = 0; r < NUM_GLB_IACT; r = r + 1) begin
           for (w = 0; w < WORDS_PER_TRANS; w = w + 1) begin
             mem_data_payload_reg[r][w]  <= 0;
@@ -416,11 +417,6 @@ reg enable_write_to_storage;
             x_pos_in_w_cycle           <= 0;
             router_cycle               <= 0;
             ram_wr_en                  <= 0;
-            if (fully_connected_i) begin
-              iact_values_per_cluster_transmit <= ({{(SIZE_X_WIDTH-CHANNELS_WIDTH){1'b0}}, iact_channels_per_pe_i}/2) * PE_Y;
-            end else begin
-              iact_values_per_cluster_transmit <= needed_iact_router_cycles_i * NUM_GLB_IACT;
-            end
             if (enable_store) begin
               fsm_current_state   <= WRITE_TO_MEMORY;
               x_pos_in_w_cycle    <= 0;
@@ -436,14 +432,14 @@ reg enable_write_to_storage;
             (NUM_GLB_IACT != 1) | rotation_i) begin
               enable_write_to_storage <= 0;
               if (x_pos_in_w_cycle >= x_range_lower_bound) begin
-                if (x_pos_in_w_cycle < x_range_lower_bound + iact_values_per_cluster_transmit) begin
+                if (x_pos_in_w_cycle < x_range_lower_bound + values_per_transmit_i) begin
                   enable_write_to_storage <= 1;
                 end else begin
                   if (next_x_value_add >= iact_x_add_up) begin
                     x_range_lower_bound <= x_start;
                   end else begin
                     x_range_lower_bound <= next_x_value_add;
-                    if (x_pos_in_w_cycle <= next_x_value_add + iact_values_per_cluster_transmit) begin
+                    if (x_pos_in_w_cycle <= next_x_value_add + values_per_transmit_i) begin
                       if (x_pos_in_w_cycle >= next_x_value_add) begin
                         enable_write_to_storage <= 1;
                       end

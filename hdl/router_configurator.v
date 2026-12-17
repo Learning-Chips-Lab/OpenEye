@@ -38,7 +38,6 @@
 ///   ROUTER_MODES_PSUM      - Router mode count for partial-sum traffic
 ///   FSM_CEIL_IACT_RTR_CCLS - Ceil of iact router config cycles
 ///   FSM_CEIL_WGHT_RTR_CCLS - Ceil of wght router config cycles
-///   FSM_PSUM_RTR_CCLS_C    - DMA bit width aligned to ROUTER_MODES_PSUM
 ///
 /// Ports:
 ///   clk_i                          - System clock input
@@ -73,8 +72,7 @@ module router_configurator #(
     parameter CYCLE_WIDTH     = 32,
 
     parameter integer FSM_CEIL_IACT_RTR_CCLS = 1,
-    parameter integer FSM_CEIL_WGHT_RTR_CCLS = 1,
-    parameter integer FSM_PSUM_RTR_CCLS_C    = DMA_BITWIDTH - (DMA_BITWIDTH % ROUTER_MODES_PSUM)
+    parameter integer FSM_CEIL_WGHT_RTR_CCLS = 1
 ) (
     // Clock and Reset
     input clk_i,
@@ -114,10 +112,66 @@ module router_configurator #(
   // branch still has to elaborate.
   localparam PSUM_CHOOSE_ROW_BITS = CLUSTER_COLUMNS * NUM_GLB_PSUM;
 
+  // Bit position of the current DMA word in the modes of each data path, counted on with every word
+  // (instead of multiplying fsm_cycle_i). A DMA word carries only whole modes.
+  localparam IACT_WORD_BITS = (DMA_BITWIDTH / ROUTER_MODES_IACT) * ROUTER_MODES_IACT;
+  localparam WGHT_WORD_BITS = (DMA_BITWIDTH / ROUTER_MODES_WGHT) * ROUTER_MODES_WGHT;
+  localparam PSUM_WORD_BITS = (DMA_BITWIDTH / ROUTER_MODES_PSUM) * ROUTER_MODES_PSUM;
+  localparam IACT_MODE_BITS = ROUTER_MODES_IACT * CLUSTERS * NUM_GLB_IACT;
+  localparam WGHT_MODE_BITS = ROUTER_MODES_WGHT * CLUSTERS * NUM_GLB_WGHT;
+  localparam PSUM_MODE_BITS = ROUTER_MODES_PSUM * CLUSTERS * NUM_GLB_PSUM;
+  localparam MAX_MODE_BITS  = IACT_MODE_BITS > WGHT_MODE_BITS ? (IACT_MODE_BITS > PSUM_MODE_BITS ? IACT_MODE_BITS : PSUM_MODE_BITS)
+                                                              : (WGHT_MODE_BITS > PSUM_MODE_BITS ? WGHT_MODE_BITS : PSUM_MODE_BITS);
+  localparam MODE_POS_WIDTH = $clog2(MAX_MODE_BITS + DMA_BITWIDTH + 1);
+  localparam [MODE_POS_WIDTH-1:0] IACT_WORD_STEP = IACT_WORD_BITS;
+  localparam [MODE_POS_WIDTH-1:0] WGHT_WORD_STEP = WGHT_WORD_BITS;
+  localparam [MODE_POS_WIDTH-1:0] PSUM_WORD_STEP = PSUM_WORD_BITS;
+  reg  [MODE_POS_WIDTH-1:0] iact_mode_pos;
+  reg  [MODE_POS_WIDTH-1:0] wght_mode_pos;
+  reg  [MODE_POS_WIDTH-1:0] psum_mode_pos;
+  localparam EXT_WIDTH = 32;  // Operands that are combined with integer loop indices
+  wire [EXT_WIDTH-1:0]      iact_mode_pos_ext = {{(EXT_WIDTH-MODE_POS_WIDTH){1'b0}}, iact_mode_pos};
+  wire [EXT_WIDTH-1:0]      wght_mode_pos_ext = {{(EXT_WIDTH-MODE_POS_WIDTH){1'b0}}, wght_mode_pos};
+  wire [EXT_WIDTH-1:0]      psum_mode_pos_ext = {{(EXT_WIDTH-MODE_POS_WIDTH){1'b0}}, psum_mode_pos};
+  wire                      load_word = (fsm_current_state_i == GET_ROUTER_CONFIG) & enable_dma_i_reg_i;
+  wire                      iact_word;  // The DMA word carries iact modes
+  wire                      wght_word;  // The DMA word carries wght modes
+  generate
+    if (FSM_CEIL_IACT_RTR_CCLS == 0) begin : g_no_iact_words  // One cluster: no router modes
+      assign iact_word = 1'b0;
+      assign wght_word = 1'b0;
+      wire unused_cycle = &{1'b0, fsm_cycle_i};
+    end else begin : g_iact_words
+      assign iact_word = fsm_cycle_i < FSM_CEIL_IACT_RTR_CCLS;
+      assign wght_word = !iact_word & (fsm_cycle_i < FSM_CEIL_IACT_RTR_CCLS + FSM_CEIL_WGHT_RTR_CCLS);
+    end
+  endgenerate
+  always @(posedge clk_i, negedge rst_n) begin
+    if (!rst_n) begin
+      iact_mode_pos <= 0;
+      wght_mode_pos <= 0;
+      psum_mode_pos <= 0;
+    end else if (fsm_current_state_i != GET_ROUTER_CONFIG) begin
+      iact_mode_pos <= 0;
+      wght_mode_pos <= 0;
+      psum_mode_pos <= 0;
+    end else if (load_word) begin
+      if (iact_word) begin
+        iact_mode_pos <= iact_mode_pos + IACT_WORD_STEP;
+      end else if (wght_word) begin
+        wght_mode_pos <= wght_mode_pos + WGHT_WORD_STEP;
+      end else begin
+        psum_mode_pos <= psum_mode_pos + PSUM_WORD_STEP;
+      end
+    end
+  end
+
   localparam TURN_WIDTH = $clog2(CLUSTER_ROWS+1);
-  // Iact router modes: [5:4] source (0 center, 1 north, 2 side, 3 south), [3:0] destinations
-  // (bit 0 center, 1 north, 2 side, 3 south).
-  localparam [1:0] SRC_CENTER = 2'd0, SRC_NORTH = 2'd1, SRC_SOUTH = 2'd3;
+  // Iact router modes: [ROUTER_MODES_IACT-1:4] source (0 center, 1 north, 2 side, 3 south), [3:0]
+  // destinations (bit 0 center, 1 north, 2 side, 3 south).
+  localparam DEST_WIDTH   = 4;
+  localparam SOURCE_WIDTH = ROUTER_MODES_IACT - DEST_WIDTH;
+  localparam [SOURCE_WIDTH-1:0] SRC_CENTER = 0, SRC_NORTH = 1, SRC_SOUTH = 3;
   reg [ROUTER_MODES_IACT*CLUSTERS*NUM_GLB_IACT-1:0] router_mode_iact_loaded;  // Modes of the layer (DMA)
 
   // With rotation the sending row of a package takes its iacts from its iact_stream_constructor and
@@ -132,12 +186,12 @@ module router_configurator #(
         wire [TURN_WIDTH-1:0] row_in_package = ROW & (needed_y_cls_reg_i - 1'b1);
         wire                  first_row = row_in_package == {TURN_WIDTH{1'b0}};
         wire                  last_row  = row_in_package == needed_y_cls_reg_i - 1'b1;
-        wire [1:0]            source    = row_in_package == iact_turn_i ? SRC_CENTER
+        wire [SOURCE_WIDTH-1:0] source  = row_in_package == iact_turn_i ? SRC_CENTER
                                         : row_in_package <  iact_turn_i ? SRC_SOUTH : SRC_NORTH;
         // Destinations: south (bit 3), north (bit 1), center (bit 0)
         wire                  to_north  = !first_row & (source != SRC_NORTH);
         wire                  to_south  = !last_row  & (source != SRC_SOUTH);
-        wire [5:0]            rotated   = {source, to_south, 1'b0, to_north, 1'b1};
+        wire [ROUTER_MODES_IACT-1:0] rotated = {source, to_south, 1'b0, to_north, 1'b1};
         for (gg = 0; gg < NUM_GLB_IACT; gg = gg + 1) begin : g_glb
           localparam POS = gcc * CLUSTER_ROWS * NUM_GLB_IACT * ROUTER_MODES_IACT + gcr * NUM_GLB_IACT * ROUTER_MODES_IACT
                          + gg * ROUTER_MODES_IACT;
@@ -193,32 +247,33 @@ module router_configurator #(
         end
         if (fsm_current_state_i == GET_ROUTER_CONFIG) begin
           if (enable_dma_i_reg_i) begin
-            if (fsm_cycle_i < FSM_CEIL_IACT_RTR_CCLS) begin
+            // The mode of an entry starts at bit (entry * ROUTER_MODES) of its data path.
+            if (iact_word) begin
               for (cc = 0; cc < CLUSTER_COLUMNS; cc = cc + 1) begin
                 for (cr = 0; cr < CLUSTER_ROWS; cr = cr + 1) begin
                   for (g = 0; g < NUM_GLB_IACT; g = g + 1) begin
-                    if(((cc*NUM_GLB_IACT + cr*CLUSTER_COLUMNS*NUM_GLB_IACT + g)>=(fsm_cycle_i    *(DMA_BITWIDTH/ROUTER_MODES_IACT)))
-                      &((cc*NUM_GLB_IACT + cr*CLUSTER_COLUMNS*NUM_GLB_IACT + g)< ((fsm_cycle_i+1)*(DMA_BITWIDTH/ROUTER_MODES_IACT))))begin
+                    if((((cc*NUM_GLB_IACT + cr*CLUSTER_COLUMNS*NUM_GLB_IACT + g)*ROUTER_MODES_IACT) >= iact_mode_pos_ext)
+                      &(((cc*NUM_GLB_IACT + cr*CLUSTER_COLUMNS*NUM_GLB_IACT + g)*ROUTER_MODES_IACT) < iact_mode_pos_ext + IACT_WORD_BITS))begin
                       router_mode_iact_loaded[cc * CLUSTER_ROWS * NUM_GLB_IACT * ROUTER_MODES_IACT +
                                           cr * NUM_GLB_IACT * ROUTER_MODES_IACT +
                                           g * ROUTER_MODES_IACT +:ROUTER_MODES_IACT] <=
-                      data_dma_i_reg_i[(cc*NUM_GLB_IACT+cr*CLUSTER_COLUMNS*NUM_GLB_IACT+g-fsm_cycle_i*(DMA_BITWIDTH/ROUTER_MODES_IACT))
-                      *ROUTER_MODES_IACT+:ROUTER_MODES_IACT];
+                      data_dma_i_reg_i[(cc*NUM_GLB_IACT+cr*CLUSTER_COLUMNS*NUM_GLB_IACT+g)*ROUTER_MODES_IACT-iact_mode_pos_ext
+                      +:ROUTER_MODES_IACT];
                     end
                   end
                 end
               end
             end else begin
-              if (fsm_cycle_i < FSM_CEIL_IACT_RTR_CCLS + FSM_CEIL_WGHT_RTR_CCLS) begin
+              if (wght_word) begin
                 for (cc = 0; cc < CLUSTER_COLUMNS; cc = cc + 1) begin
                   for (cr = 0; cr < CLUSTER_ROWS; cr = cr + 1) begin
                     for (g = 0; g < NUM_GLB_WGHT; g = g + 1) begin
-                      if(((cc*CLUSTER_ROWS*NUM_GLB_WGHT+cr*NUM_GLB_WGHT+g)>=((fsm_cycle_i-FSM_CEIL_IACT_RTR_CCLS)  *(DMA_BITWIDTH/ROUTER_MODES_WGHT)))
-                        &((cc*CLUSTER_ROWS*NUM_GLB_WGHT+cr*NUM_GLB_WGHT+g)< ((fsm_cycle_i+1-FSM_CEIL_IACT_RTR_CCLS)*(DMA_BITWIDTH/ROUTER_MODES_WGHT))))begin
+                      if((((cc*CLUSTER_ROWS*NUM_GLB_WGHT+cr*NUM_GLB_WGHT+g)*ROUTER_MODES_WGHT) >= wght_mode_pos_ext)
+                        &(((cc*CLUSTER_ROWS*NUM_GLB_WGHT+cr*NUM_GLB_WGHT+g)*ROUTER_MODES_WGHT) < wght_mode_pos_ext + WGHT_WORD_BITS))begin
                         router_mode_wght_o[cc * CLUSTER_ROWS * NUM_GLB_WGHT * ROUTER_MODES_WGHT +
                                             cr * NUM_GLB_WGHT * ROUTER_MODES_WGHT +
                                             g * ROUTER_MODES_WGHT+: ROUTER_MODES_WGHT] <=
-                        data_dma_i_reg_i[(cc*CLUSTER_ROWS*NUM_GLB_WGHT+cr*NUM_GLB_WGHT+g-(fsm_cycle_i-FSM_CEIL_IACT_RTR_CCLS)*(DMA_BITWIDTH/ROUTER_MODES_WGHT))+:ROUTER_MODES_WGHT];
+                        data_dma_i_reg_i[(cc*CLUSTER_ROWS*NUM_GLB_WGHT+cr*NUM_GLB_WGHT+g)*ROUTER_MODES_WGHT-wght_mode_pos_ext+:ROUTER_MODES_WGHT];
                       end
                     end
                   end
@@ -227,12 +282,12 @@ module router_configurator #(
                 for (cc = 0; cc < CLUSTER_COLUMNS; cc = cc + 1) begin
                   for (cr = 0; cr < CLUSTER_ROWS; cr = cr + 1) begin
                     for (g = 0; g < NUM_GLB_PSUM; g = g + 1) begin
-                      if(((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)>=((fsm_cycle_i-FSM_CEIL_IACT_RTR_CCLS-FSM_CEIL_WGHT_RTR_CCLS)  *(DMA_BITWIDTH/ROUTER_MODES_PSUM)))
-                        &((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)< ((fsm_cycle_i+1-FSM_CEIL_IACT_RTR_CCLS-FSM_CEIL_WGHT_RTR_CCLS)*(DMA_BITWIDTH/ROUTER_MODES_PSUM))))begin
+                      if((((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM) >= psum_mode_pos_ext)
+                        &(((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM) < psum_mode_pos_ext + PSUM_WORD_BITS))begin
                         router_mode_psum_o[cc * CLUSTER_ROWS * NUM_GLB_PSUM * ROUTER_MODES_PSUM +
                                             cr * NUM_GLB_PSUM * ROUTER_MODES_PSUM +
                                             g * ROUTER_MODES_PSUM +:ROUTER_MODES_PSUM] <=
-                        data_dma_i_reg_i[(cc*CLUSTER_ROWS*NUM_GLB_PSUM*ROUTER_MODES_PSUM+cr*NUM_GLB_PSUM*ROUTER_MODES_PSUM+g*ROUTER_MODES_PSUM-(fsm_cycle_i-FSM_CEIL_IACT_RTR_CCLS-FSM_CEIL_WGHT_RTR_CCLS)*FSM_PSUM_RTR_CCLS_C)+:ROUTER_MODES_PSUM];
+                        data_dma_i_reg_i[(cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM-psum_mode_pos_ext+:ROUTER_MODES_PSUM];
                       end
                     end
                   end

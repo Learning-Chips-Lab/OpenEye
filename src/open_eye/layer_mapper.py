@@ -52,6 +52,50 @@ import open_eye.stream_dicts as strdic
 logger = logging.getLogger("cocotb")
 
 
+def with_derived_registers(registers, params):
+    """Add the registers that are products of per-layer values; returns the new register dict.
+
+    The RTL does not multiply values that are fixed during a layer (see CLAUDE.md): the host computes
+    the products and sends them. Two inputs are no registers of their own and are removed:
+    needed_iact_cycles_reg (iact router cycles per window) and iact_x_pos_inc (distance of two parts of
+    an input row that neighboring packages compute).
+    """
+    regs = dict(registers)
+    router_cycles = int(regs.pop("needed_iact_cycles_reg", 0))
+    x_pos_inc = int(regs.pop("iact_x_pos_inc", 0))
+    fc = bool(regs.get("fully_connected_layer", 0))
+    channels = int(regs.get("iact_channels_per_pe", 0))
+    rows = int(regs.get("needed_y_cls_reg", 1))
+    reps = int(regs.get("iact_x_line_repetitions_reg", 1))
+    # Rotation over the parts of an input row; with one part the rows rotate over the channel groups
+    rotate_parts = bool(regs.get("iact_rotation", 0)) and reps != 1
+    if fc:
+        converter_x_inc = (params.NUM_GLB_WGHT * channels) // 2
+        values_per_transmit = (channels // 2) * params.NUM_GLB_WGHT
+    else:
+        converter_x_inc = params.Clusters_X * int(regs.get("iact_x_per_cluster", 0))
+        values_per_transmit = router_cycles * params.NUM_GLB_IACT
+    regs.update({
+        # Distance of two parts of an input row stored in one iact_stream_constructor
+        "iact_x_step": x_pos_inc * (rows if rotate_parts else 1),
+        # x offset of the next cluster row of a package: row k starts at its k-th part
+        "iact_rot_x_inc": x_pos_inc if rotate_parts else 0,
+        # fsm_row_offset of the last cluster row of a package
+        "row_offset_last": params.NUM_GLB_WGHT * (rows - 1),
+        "iact_converter_x_inc": converter_x_inc,
+        # iact_converter_x wraps if x + iact_converter_x_inc reaches it: (x + inc) * reps >= iact_x_add_up
+        "iact_x_wrap": math.ceil(int(regs.get("iact_x_add_up", 0)) / max(reps, 1)),
+        # Clocks until the last FC row has written its input SPad
+        "fc_readout_cycles": (channels + 4) * params.NUM_GLB_WGHT + 4,
+        "iact_cycle_mod_last": max(router_cycles - 1, 0) * params.NUM_GLB_IACT,
+        "iact_values_per_transmit": values_per_transmit,
+    })
+    if params.Clusters_Y == 1:
+        # Only the iact rotation uses it, which needs several cluster rows (not sent then).
+        regs["iact_x_line_repetitions_reg"] = 0
+    return regs
+
+
 def _mp_generate_iact(creator, skip):
     return [] if (skip != 0 or creator is None) else creator.get_iact_stream()
 

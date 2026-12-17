@@ -52,7 +52,10 @@ async def convolution_window(dut):
     config = {
         "params": x_start,
         "iact_channels_per_pe_i": channels,
-        "iact_x_add_up": 8, "needed_iact_router_cycles_i": needed_Iact_writes,
+        "iact_x_add_up": 8,
+        # Products the host computes (layer_mapper.with_derived_registers)
+        "cycle_mod_last_i": (needed_Iact_writes - 1) * ports,
+        "values_per_transmit_i": needed_Iact_writes * ports,
         "wght_size_x_i": 3, "stride_x_i": 1,
         "needed_iact_buffer_words_i": iact_buffer_words_per_write,
         "iact_words_per_compute": needed_Iact_writes * 3 * channels + 1,

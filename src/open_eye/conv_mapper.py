@@ -37,7 +37,7 @@ import math
 import logging
 import open_eye.stream_dicts as strdic
 from open_eye.generator import pack_registers
-from open_eye.layer_mapper import LayerMapper
+from open_eye.layer_mapper import LayerMapper, with_derived_registers
 from open_eye.iact_stream_mapper import ConvIactStreamMapper
 from open_eye.wght_stream_mapper import ConvWghtStreamMapper
 from open_eye.psum_stream_mapper import ConvPsumStreamMapper
@@ -129,7 +129,7 @@ class ConvMapper(LayerMapper):
 
         # === SERIAL MODE: DMA TRANSMISSION ===
         if params.SERIAL:
-            dma_storage = pack_registers({
+            dma_storage = pack_registers(with_derived_registers({
                 "stride_x": layer_params.strideX,
                 "iact_last_x": int(layer_params.iact_last_x),
                 "psum_x_add_up": int(layer_params.psum_x_add_up),
@@ -186,7 +186,7 @@ class ConvMapper(LayerMapper):
                 "psum_addr_skip": layer_params.psum_addr_skip,
                 "quantize_output": layer_params.quantize_output,
                 "quant_filter_cycles": layer_params.quant_filter_cycles,
-            })
+            }, params))
 
             # Slice PE bitmap directly into DMA-width words without binary string conversion
             dma_w = params.DMA_BITWIDTH

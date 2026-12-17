@@ -202,7 +202,6 @@ module OpenEye_FPGA #(
     parameter real FSM_WGHT_RTR_CCLS = FSM_WGHT_RTR_CCLS_A / FSM_WGHT_RTR_CCLS_B,
     parameter real FSM_PSUM_RTR_CCLS_A = (CLUSTERS * NUM_GLB_PSUM),
     parameter real FSM_PSUM_RTR_CCLS_B = DMA_BITWIDTH / ROUTER_MODES_PSUM,
-    parameter integer FSM_PSUM_RTR_CCLS_C = DMA_BITWIDTH - (DMA_BITWIDTH % ROUTER_MODES_PSUM),
     parameter real FSM_PSUM_RTR_CCLS = FSM_PSUM_RTR_CCLS_A / FSM_PSUM_RTR_CCLS_B,
 
     parameter integer FSM_CEIL_IACT_RTR_CCLS = CLUSTERS == 1 ? 0 : $rtoi($ceil(FSM_IACT_RTR_CCLS)),
@@ -271,7 +270,8 @@ module OpenEye_FPGA #(
     localparam integer ROW_OFFSET_WIDTH = $clog2(CLUSTER_ROWS*NUM_GLB_WGHT+1),
     localparam integer CONVERTER_PARAMS_WIDTH = ROW_OFFSET_WIDTH + SIZE_X_WIDTH,
     localparam integer SENDING_CYCLE_WIDTH = BUFFER_WIDTH_WGHT + 1,
-    localparam integer FC_READOUT_WIDTH = 16,
+    // fc_readout_cycles = (iact_channels_per_pe + 4) * NUM_GLB_WGHT + 4 (regmap.yaml repeats the formula)
+    localparam integer FC_READOUT_WIDTH = $clog2(((1 << CHANNELS_PER_PE_WIDTH) + 3) * NUM_GLB_WGHT + 5),
     localparam integer WORD_POS_WIDTH = $clog2(IACT_RAM_CELLS_VALUES_PER_WORD),
     localparam integer PIXEL_WIDTH = 2 * DATA_IACT_BITWIDTH,            // Two channels of one pixel
 
@@ -363,7 +363,6 @@ reg [1023:0] fst_path;
   // -----------------------------------------------------------------------
   wire [CYCLE_WIDTH-1:0] needed_cycles;                 // Total iact-delivery iterations required to complete this layer (from dma_storage).
   wire [$clog2(CLUSTER_ROWS+1)-1:0] needed_y_cls_reg; // Number of active cluster rows for this layer (from dma_storage).
-  wire [PE_POS_WIDTH-1:0] needed_iact_cycles_reg;             // Number of iact router broadcast cycles per spatial position (from dma_storage).
   wire [        FILTERS_WIDTH-1:0] filters; // Output filters per PE batch; also the psum address stride (from dma_storage).
   wire [STRIDE_WIDTH-1:0] stride_x_dma;                       // Convolution stride in the x-direction (from dma_storage).
   wire [STRIDE_WIDTH-1:0] stride_x;                           // Convolution stride in the x-direction (from dma_storage).
@@ -507,9 +506,9 @@ reg [1023:0] fst_path;
   reg [FC_READOUT_WIDTH-1:0] fc_readout_elapsed;
   reg fc_compute_pending;
   // Each row takes `channels` data clocks plus four FSM/RAM turnaround
-  // clocks; the final four clocks cover launch and the PE SPad write stage.
-  wire [FC_READOUT_WIDTH-1:0] fc_readout_required =
-      ({{(FC_READOUT_WIDTH-CHANNELS_PER_PE_WIDTH){1'b0}}, iact_channels_per_pe} + 4) * NUM_GLB_WGHT + 4;
+  // clocks; the final four clocks cover launch and the PE SPad write stage:
+  // (iact_channels_per_pe + 4) * NUM_GLB_WGHT + 4, computed by the host.
+  wire [FC_READOUT_WIDTH-1:0] fc_readout_required;
   wire store_in_psum;                                                            // When 1: keep psums in psum_buffer for further accumulation instead of sending them out (from dma_storage).
   wire iact_converter_ready_w[CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0];          // Per-converter ready signal; high when the converter has finished its current batch.
 
@@ -534,7 +533,14 @@ reg [1023:0] fst_path;
   // Iact Converter Timing Counters
   // -----------------------------------------------------------------------
   wire [BUFFER_WIDTH_IACT_STREAM_CONSTRUCTOR-1:0] iact_buffer_words_per_write;          // Words written per cycle into iact buffer per writing cycle
-  wire [SIZE_X_WIDTH-1:0] iact_x_pos_inc;
+  // Products of per-layer values, computed by the host (layer_mapper.with_derived_registers)
+  wire [SIZE_X_WIDTH-1:0] iact_x_step;          // Distance of two parts stored in one iact_stream_constructor
+  wire [SIZE_X_WIDTH-1:0] iact_rot_x_inc;       // x offset of the next cluster row of a package (rotation over parts)
+  wire [ROW_OFFSET_WIDTH-1:0] row_offset_last;  // fsm_row_offset of the last cluster row of a package
+  wire [SIZE_X_WIDTH-1:0] iact_converter_x_inc; // Step of iact_converter_x
+  wire [SIZE_X_WIDTH-1:0] iact_x_wrap;          // iact_converter_x wraps when the next step reaches this value
+  wire [PE_POS_WIDTH-1:0] iact_cycle_mod_last;  // Last window of the iact router cycles in iact_stream_constructor
+  wire [SIZE_X_WIDTH-1:0] iact_values_per_transmit; // Activations of one window of iact_stream_constructor
   // Iact rotation (only with several cluster rows): the rows of a package take turns in sending the
   // iacts, row k stores the parts k, k + n, ... of an input row (n = needed_y_cls_reg, a power of two).
   // With one part per input row (iact_x_line_repetitions = 1) row k stores the channel groups
@@ -545,10 +551,7 @@ reg [1023:0] fst_path;
   wire                    iact_rot_groups;   // Rotation over channel groups
   wire [TURN_WIDTH-1:0]   iact_turn;         // Row of every package that sends the next iacts
   wire [TURN_WIDTH-1:0]   iact_store_turn;   // Row that stores the activation in iact_input_window_q
-  wire [SIZE_X_WIDTH-1:0] iact_x_step;       // Distance of two parts stored in one iact_stream_constructor
   wire                    iact_enc_done;     // The iacts of a computation are sent
-  // Row k of a package starts at its k-th part
-  wire [SIZE_X_WIDTH-1:0] iact_rot_x_offset;
   wire [COMPUTE_CYCLE_WIDTH-1:0] iact_words_per_compute;
 
 
@@ -755,18 +758,16 @@ reg [1023:0] fst_path;
   wire [EXT_WIDTH-1:0] iact_x_add_up_ext = {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_x_add_up};
   wire [EXT_WIDTH-1:0] iact_converter_x_ext = {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_converter_x};
   wire [EXT_WIDTH-1:0] iact_x_per_cluster_ext = {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_x_per_cluster};
-  // Start x of the next step times the line repetitions, only as wide as needed: a 32-bit product limits the clock.
-  localparam X_NEXT_WIDTH = SIZE_X_WIDTH + 2;                     // At most 2 cluster columns
-  localparam X_PROD_WIDTH = X_NEXT_WIDTH + SIZE_X_WIDTH;
-  localparam [X_NEXT_WIDTH-1:0] CLUSTER_COLUMNS_X = CLUSTER_COLUMNS;
-  wire [X_NEXT_WIDTH-1:0] iact_x_next = {2'b00, iact_converter_x} + CLUSTER_COLUMNS_X * {2'b00, iact_x_per_cluster};
-  wire [X_PROD_WIDTH-1:0] iact_x_next_prod = {{SIZE_X_WIDTH{1'b0}}, iact_x_next}
-                                           * {{X_NEXT_WIDTH{1'b0}}, iact_x_line_repetitions};
+  // Start x of the next step. The host sends iact_x_wrap = ceil(iact_x_add_up / iact_x_line_repetitions),
+  // so iact_x_next >= iact_x_wrap is the same as iact_x_next * iact_x_line_repetitions >= iact_x_add_up.
+  localparam X_NEXT_WIDTH = SIZE_X_WIDTH + 1;
+  wire [X_NEXT_WIDTH-1:0] iact_x_next = {1'b0, iact_converter_x} + {1'b0, iact_converter_x_inc};
+  reg  [SIZE_X_WIDTH-1:0] iact_rot_x_offset;    // Row k of a package starts at its k-th part: k * iact_rot_x_inc
   // fsm_row is always below CLUSTER_ROWS when it is used as index.
   localparam ROW_INDEX_WIDTH = CLUSTER_ROWS == 1 ? 1 : $clog2(CLUSTER_ROWS);
   wire [ROW_INDEX_WIDTH-1:0] fsm_row_index = fsm_row[ROW_INDEX_WIDTH-1:0];
   wire [EXT_WIDTH-1:0] fsm_row_offset_ext = {{(EXT_WIDTH-$clog2(CLUSTER_ROWS*NUM_GLB_WGHT+1)){1'b0}}, fsm_row_offset};
-  wire [EXT_WIDTH-1:0] fsm_row_offset_last = NUM_GLB_WGHT * ({{(EXT_WIDTH-$clog2(CLUSTER_ROWS+1)){1'b0}}, needed_y_cls_reg} - 1);
+  wire [EXT_WIDTH-1:0] fsm_row_offset_last = {{(EXT_WIDTH-ROW_OFFSET_WIDTH){1'b0}}, row_offset_last};
   integer a, b;
   always @(posedge clk_i, negedge rst_n) begin
   if (!rst_n) begin
@@ -776,6 +777,7 @@ reg [1023:0] fst_path;
     iact_converter_x              <= 0;
     fsm_row                       <= 0;
     fsm_row_temp                  <= 0;
+    iact_rot_x_offset             <= 0;
     fsm_row_offset                <= 0;
     for (a = 0; a < CLUSTER_COLUMNS; a=a+1) begin
       for (b = 0; b < CLUSTER_ROWS; b=b+1) begin
@@ -816,20 +818,20 @@ reg [1023:0] fst_path;
         end
         fsm_row <= fsm_row + needed_y_cls_reg;
         if (fsm_row + needed_y_cls_reg >= CLUSTER_ROWS) begin
-          fsm_row        <= fsm_row_temp + 1;
-          fsm_row_temp   <= fsm_row_temp + 1;
-          fsm_row_offset <= fsm_row_offset + NUM_GLB_WGHT;
+          fsm_row           <= fsm_row_temp + 1;
+          fsm_row_temp      <= fsm_row_temp + 1;
+          iact_rot_x_offset <= iact_rot_x_offset + iact_rot_x_inc;
+          fsm_row_offset    <= fsm_row_offset + NUM_GLB_WGHT;
           if (fsm_row_offset_ext == fsm_row_offset_last) begin
-            fsm_row        <= 0;
-            fsm_row_offset <= 0;
-            fsm_row_temp   <= 0;
+            fsm_row           <= 0;
+            fsm_row_offset    <= 0;
+            fsm_row_temp      <= 0;
+            iact_rot_x_offset <= 0;
           end
         end
-        iact_converter_x <= iact_converter_x + (CLUSTER_COLUMNS * iact_x_per_cluster);
-        if (fully_connected_layer) begin
-          iact_converter_x <= iact_converter_x + (NUM_GLB_WGHT * iact_channels_per_pe >> 1);
-        end else begin
-          if (iact_x_next_prod >= {{X_NEXT_WIDTH{1'b0}}, iact_x_add_up}) begin
+        iact_converter_x <= iact_converter_x + iact_converter_x_inc;
+        if (!fully_connected_layer) begin
+          if (iact_x_next >= {1'b0, iact_x_wrap}) begin
             iact_converter_x <= 0;
             //if (((iact_converter_x + iact_x_per_cluster) >= iact_x_add_up) & (kernels_per_calc != 1) & (iact_x_per_cluster < iact_x_add_up)) begin
             //  iact_converter_x <= iact_x_per_cluster;
@@ -843,9 +845,10 @@ reg [1023:0] fst_path;
                 if (fsm_row_offset_ext != fsm_row_offset_last) begin
                   // A kernel with more columns than PE rows spans several cluster rows.
                   // The next row of every group gets the same x positions with its own offset.
-                  fsm_row        <= fsm_row_temp + 1;
-                  fsm_row_temp   <= fsm_row_temp + 1;
-                  fsm_row_offset <= fsm_row_offset + NUM_GLB_WGHT;
+                  fsm_row           <= fsm_row_temp + 1;
+                  fsm_row_temp      <= fsm_row_temp + 1;
+                  iact_rot_x_offset <= iact_rot_x_offset + iact_rot_x_inc;
+                  fsm_row_offset    <= fsm_row_offset + NUM_GLB_WGHT;
                 end else begin
                   fsm_row_offset         <= 0;
                   fsm_iact_params        <= 0;
@@ -2262,11 +2265,12 @@ end
             .iact_choose_o               (iact_choose_w),
             .iact_x_add_up               (iact_x_add_up),
             .iact_channels_per_pe_i      (iact_channels_per_pe),
-            .needed_iact_router_cycles_i (needed_iact_cycles_reg),
             .wght_size_x_i               (kernel_size_x),
             .stride_x_i                  (stride_x),
             .fully_connected_i           (fully_connected_layer),
             .x_pos_inc                   (iact_x_step),
+            .cycle_mod_last_i            (iact_cycle_mod_last),
+            .values_per_transmit_i       (iact_values_per_transmit),
             .rotation_i                  (iact_rotation_on),
             .source_i                    (iact_turn == (ROW_J & (needed_y_cls_reg - 1'b1))),
             .store_i                     (!iact_rot_groups | (iact_store_turn == (ROW_J & (needed_y_cls_reg - 1'b1)))),
@@ -2300,8 +2304,7 @@ end
       reg [WGHT_CYCLE_WIDTH-1:0]    rot_set;
       reg [SIZE_X_WIDTH-1:0]        rot_part;
       reg [TURN_WIDTH-1:0]          turn;
-      reg [3:0]                     turn_delay;
-      reg [SIZE_X_WIDTH-1:0]        x_step;
+      reg [$clog2(TURN_DELAY+1)-1:0] turn_delay;
       reg [CHANNELS_PER_PE_WIDTH-1:0] store_pair;   // Channel pair of the sweep within its group
       reg [CHANNEL_CYCLE_WIDTH-1:0]   store_group;  // Channel group of the sweep
       reg [TURN_WIDTH-1:0]            store_turn;   // Row that stores iact_input_window_q
@@ -2339,9 +2342,7 @@ end
           rot_part   <= 0;
           turn       <= 0;
           turn_delay <= 0;
-          x_step     <= 0;
         end else begin
-          x_step   <= (iact_rotation & !iact_rot_groups) ? iact_x_pos_inc * {{(SIZE_X_WIDTH-TURN_WIDTH){1'b0}}, needed_y_cls_reg} : iact_x_pos_inc;
           if (iact_enc_done) begin
             turn_delay <= 1;
             rot_group  <= rot_group + 1;
@@ -2377,17 +2378,13 @@ end
       assign iact_rot_groups   = iact_rotation & (iact_x_line_repetitions == {{(SIZE_X_WIDTH-1){1'b0}}, 1'b1});
       assign iact_turn         = turn;
       assign iact_store_turn   = store_turn;
-      assign iact_x_step       = x_step;
-      // fsm_row_temp is the row in the package that Process 3 configures
-      assign iact_rot_x_offset = (iact_rotation & !iact_rot_groups) ? iact_x_pos_inc * {{(SIZE_X_WIDTH-TURN_WIDTH){1'b0}}, fsm_row_temp}
-                                               : {SIZE_X_WIDTH{1'b0}};
     end else begin : g_no_iact_rotation
       assign iact_rotation_on  = 1'b0;
       assign iact_rot_groups   = 1'b0;
       assign iact_turn         = {TURN_WIDTH{1'b0}};
       assign iact_store_turn   = {TURN_WIDTH{1'b0}};
-      assign iact_x_step       = iact_x_pos_inc;
-      assign iact_rot_x_offset = {SIZE_X_WIDTH{1'b0}};
+      // Registers of the rotation: not sent with one cluster row (constant 0)
+      wire unused_rotation = &{1'b0, iact_rotation, iact_enc_done, iact_x_line_repetitions};
     end
 
     // -------------------------------------------------------------------
@@ -2526,11 +2523,17 @@ end
         .used_wght_per_PE(wghts_per_pe),
         .filters(filters),
         .needed_y_cls_reg(needed_y_cls_reg),
-        .needed_iact_cycles_reg(needed_iact_cycles_reg),
         .send_data_out(send_data_out),
         .iact_x_line_repetitions_reg(iact_x_line_repetitions),
         .fsm_psum_limit(fsm_psum_limit),
-        .iact_x_pos_inc(iact_x_pos_inc),
+        .iact_x_step(iact_x_step),
+        .iact_rot_x_inc(iact_rot_x_inc),
+        .row_offset_last(row_offset_last),
+        .iact_converter_x_inc(iact_converter_x_inc),
+        .iact_x_wrap(iact_x_wrap),
+        .fc_readout_cycles(fc_readout_required),
+        .iact_cycle_mod_last(iact_cycle_mod_last),
+        .iact_values_per_transmit(iact_values_per_transmit),
         .iact_rotation(iact_rotation),
         .iact_buffer_words_per_write(iact_buffer_words_per_write),
         .iact_words_per_compute(iact_words_per_compute),
@@ -2570,8 +2573,7 @@ end
         .ROUTER_MODES_WGHT(ROUTER_MODES_WGHT),
         .ROUTER_MODES_PSUM(ROUTER_MODES_PSUM),
         .FSM_CEIL_IACT_RTR_CCLS(FSM_CEIL_IACT_RTR_CCLS),
-        .FSM_CEIL_WGHT_RTR_CCLS(FSM_CEIL_WGHT_RTR_CCLS),
-        .FSM_PSUM_RTR_CCLS_C   (FSM_PSUM_RTR_CCLS_C)
+        .FSM_CEIL_WGHT_RTR_CCLS(FSM_CEIL_WGHT_RTR_CCLS)
     ) router_configurator_inst (
         .clk_i                        (clk_i),
         .rst_n                        (rst_n),

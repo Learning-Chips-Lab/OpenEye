@@ -4,6 +4,7 @@
 # For more details, see the LICENSE file in the root directory of this project.
 
 """Check the Dense converter interface independently of PE arithmetic."""
+import math
 import os
 import cocotb
 from cocotb.clock import Clock
@@ -20,12 +21,16 @@ async def split_k_pairs(dut):
     span = rows * pe_rows * channels
     for name in ('reset_cycle_i', 'params', 'enable_config', 'enable_store',
                  'enable_converter', 'storage_i', 'iact_x_add_up',
-                 'needed_iact_router_cycles_i', 'wght_size_x_i', 'stride_x_i',
+                 'wght_size_x_i', 'stride_x_i',
                  'needed_iact_buffer_words_i', 'iact_words_per_compute', 'rotation_i', 'source_i'):
         getattr(dut, name).value = 0
     for name in ('rd_loop_limit', 'rd_addr_inc', 'wr_loop_limit', 'wr_addr_inc'):
         getattr(dut, name).value = 0
     dut.store_i.value = 1
+    # Products the host computes (layer_mapper.with_derived_registers); a dense layer has
+    # ceil(PE rows / banks) router cycles
+    dut.cycle_mod_last_i.value = (math.ceil(pe_rows / banks) - 1) * banks
+    dut.values_per_transmit_i.value = (channels // 2) * pe_rows
     dut.fully_connected_i.value = 1
     dut.iact_channels_per_pe_i.value = channels
     dut.iact_ready_i.value = (1 << banks) - 1

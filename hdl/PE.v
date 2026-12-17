@@ -1693,7 +1693,10 @@ module PE #(
     // - Sequential addressing: iact and weight SPads are read in order
     // - Loop termination: when all iact data words processed
 
-    reg  [          IACT_ADDR_DATA   : 0] iact_channel;     // Current iact address being processed
+    // Nested counters over the iact words of a computation (channel_reg_C0 * iact_addr_max_reg words,
+    // without a multiplier)
+    reg  [          IACT_ADDR_DATA-1 : 0] iact_word;        // Word within a channel: 0..iact_addr_max_reg-1
+    reg  [IACT_ADDR_ADDR_BITWIDTH-1 : 0] iact_channel;     // Channel: 0..channel_reg_C0-1
     reg  [          IACT_ADDR_DATA   : 0] wght_filter;     // Current iact address being processed
     wire [                 EXT_WIDTH-1:0] wght_filter_ext = {{(EXT_WIDTH-1-IACT_ADDR_DATA){1'b0}}, wght_filter};
     wire [                 EXT_WIDTH-1:0] filters_ext     = {{(EXT_WIDTH-CONFIG_FILTERS_WIDTH){1'b0}}, stream_data[CONFIG_FILTERS_WIDTH-1:0]};
@@ -1733,6 +1736,7 @@ module PE #(
           used_psum_memory[mac_i]      <= 0;
           psum_data_delay[mac_i]       <= 0;
         end
+        iact_word          <= 0;
         iact_channel       <= 0;
         wght_filter        <= 0;
         mux_iact_ready     <= 1;
@@ -1915,13 +1919,17 @@ module PE #(
                   wght_filter <= 0;
                 end
               end
-              iact_channel         <= iact_channel + 1;
+              iact_word            <= iact_word + 1'b1;
               iact_data_SPad_addr  <= iact_data_SPad_addr + 1;
-              if (((channel_reg_C0 * iact_addr_max_reg) - 1 == iact_channel)) begin
-                iact_channel            <= 0;
-                current_state_computing <= WAIT_TO_SEND_PSUM;
-                wght_ready_o            <= 1;
-                mux_iact_ready          <= 1;
+              if (iact_word == iact_addr_max_reg - 1'b1) begin
+                iact_word    <= 0;
+                iact_channel <= iact_channel + 1'b1;
+                if (iact_channel == channel_reg_C0 - 1'b1) begin
+                  iact_channel            <= 0;
+                  current_state_computing <= WAIT_TO_SEND_PSUM;
+                  wght_ready_o            <= 1;
+                  mux_iact_ready          <= 1;
+                end
               end
               for (mac_i = 0; mac_i < PARALLEL_MACS; mac_i=mac_i+1) begin
                 psum_data_SPad_en_w[mac_i] <= 1;
