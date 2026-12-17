@@ -314,3 +314,6 @@ plans/*
 # Yosys / nextpnr output
 yosys/build/
 yosys/runs/
+
+# Host build of the artifact runtime (fpga/sw/runtime/Makefile)
+fpga/sw/runtime/test_runtime_host
