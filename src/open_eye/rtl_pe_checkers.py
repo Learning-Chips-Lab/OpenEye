@@ -192,14 +192,17 @@ class ConvPePsumReference(PePsumReference):
             for cl_x, cl_y, pe_y, pe_x in np.argwhere(self.active == 1).tolist()
             if pe_y == 0 and cl_y % self.rows_of_clusters == 0
         ]
+        # With psum rotation (n rows) row k of a package stores the output steps k, k + n, ...
+        rotation = int(getattr(self.lpar, "psum_rotation_rows", 1))
         for group in range(self.num_passes // self.channel_groups):
             rest, filter_set = divmod(group, self.filter_sets)
-            page = (rest + self.first_out_y * self.x_blocks) * self.all_filter_sets + filter_set + self.first_filter_set
+            step, turn = divmod(rest + self.first_out_y * self.x_blocks, rotation)
+            page = step * self.all_filter_sets + filter_set + self.first_filter_set
             for cl_x, cl_y, pe_x in ports:
                 filters, _, _, out_x, out_y = self.locate(group * self.channel_groups, cl_x, cl_y, pe_x, 0)
                 for psum, filt in enumerate(filters):
                     used = filt < self.filters and out_x < self.out_x
-                    yield cl_x, cl_y, pe_x, page * self.num_psums + psum, (filt, out_x, out_y) if used else None
+                    yield cl_x, cl_y + turn, pe_x, page * self.num_psums + psum, (filt, out_x, out_y) if used else None
 
     def _all_pes(self):
         for pass_idx in range(self.num_passes):

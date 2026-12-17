@@ -311,6 +311,10 @@ class OpenEyeParameters(object):
         if self.PSUM_DELAY_STAGES < 1:
             raise ValueError(f"PSUM_DELAY_STAGES = {self.PSUM_DELAY_STAGES}: at least 1 needed")
 
+        # Psum rotation (the rows of a kernel package take turns in storing the results): 1 builds the
+        # hardware for it, 0 leaves it out. Always 0 with one cluster row, where there is nothing to rotate.
+        self.PSUM_ROTATION = int(int(os.getenv("PSUM_ROTATION") or 1) != 0 and self.Clusters_Y > 1)
+
         # === NESTED LOOPS OF THE PAGUS ===
         # A layer that needs more loops raises an error (see pagu_registers in layer_parameters.py).
         for name, default, minimum in (

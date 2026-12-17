@@ -333,6 +333,7 @@ def _log_layer_summaries(layer_parameters):
             "iact_x_line_repetitions",
             "iact_rotation",
             "iact_group_rows",
+            "psum_rotation",
             "iact_words_per_compute",
             "needed_Iact_writes",
             "channel_div_trans",

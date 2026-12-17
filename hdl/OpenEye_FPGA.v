@@ -134,6 +134,7 @@ module OpenEye_FPGA #(
       parameter DEPTHWISE_ENABLED = 0,
       parameter MAX_POOLING = 1,      // 1: build the 2x2 max pooling behind the quantizers
       parameter AVERAGE_POOLING = 0,  // reserved, average pooling is not implemented yet
+      parameter PSUM_ROTATION = 1,    // 1: build the psum rotation (only used with more than one cluster row)
       parameter CHANNEL_CYCLE_WIDTH = 12,
       parameter SIZE_X_WIDTH = 12,
       parameter SIZE_Y_WIDTH = 8,
@@ -550,6 +551,11 @@ reg [1023:0] fst_path;
   wire                    iact_rotation_on;  // Constant 0 with one cluster row
   wire                    iact_rot_groups;   // Rotation over channel groups
   wire [TURN_WIDTH-1:0]   iact_turn;         // Row of every package that sends the next iacts
+  // Psum rotation: row k of a package stores the output rows k, k + n, ... (psum_pipeline counts the turn,
+  // router_configurator sets the psum router modes of it). Without PSUM_ROTATION or with one cluster row
+  // the register is not sent (constant 0) and the modules leave the logic out.
+  wire                    psum_rotation;     // Register of the layer (dma_storage)
+  wire [TURN_WIDTH-1:0]   psum_turn;         // Row of every package that stores the current results
   wire [TURN_WIDTH-1:0]   iact_store_turn;   // Row that stores the activation in iact_input_window_q
   wire                    iact_enc_done;     // The iacts of a computation are sent
   wire [COMPUTE_CYCLE_WIDTH-1:0] iact_words_per_compute;
@@ -2039,6 +2045,7 @@ end
       .BUFFER_WIDTH                  (BUFFER_WIDTH_PSUM),
       .DMA_BITWIDTH                  (DMA_BITWIDTH),
       .ROUTER_MODES_PSUM             (ROUTER_MODES_PSUM),
+      .PSUM_ROTATION                 (PSUM_ROTATION),
       .QUANT_AMOUNT                  (QUANT_AMOUNT),
       .PSUM_OUTPUT_WORDS             (PSUM_OUTPUT_WORDS),
       .LOOP_LIMIT_SIZE               (LIMIT_SIZE_PSUM),
@@ -2080,6 +2087,7 @@ end
       .store_in_psum(store_in_psum),
       .psum_addr_start(psum_addr_start),
       .psum_addr_skip(psum_addr_skip),
+      .psum_rotation(psum_rotation),
       .send_data_out(send_data_out),
       .quantize_output(quantize_output),
       .quant_filter_cycles(quant_filter_cycles),
@@ -2104,6 +2112,7 @@ end
       .fsm_psum_current_state(fsm_psum_current_state),
       .fsm_psum_cycle(fsm_psum_cycle),
       .psum_transmitted(psum_transmitted),
+      .psum_turn_o(psum_turn),
       .output_words(psum_output_words),
       .psum_pagu_limit(psum_pagu_limit),
       .psum_pagu_inc(psum_pagu_inc)
@@ -2535,6 +2544,7 @@ end
         .iact_cycle_mod_last(iact_cycle_mod_last),
         .iact_values_per_transmit(iact_values_per_transmit),
         .iact_rotation(iact_rotation),
+        .psum_rotation(psum_rotation),
         .iact_buffer_words_per_write(iact_buffer_words_per_write),
         .iact_words_per_compute(iact_words_per_compute),
         .pooling_mode(pooling_mode),
@@ -2573,7 +2583,8 @@ end
         .ROUTER_MODES_WGHT(ROUTER_MODES_WGHT),
         .ROUTER_MODES_PSUM(ROUTER_MODES_PSUM),
         .FSM_CEIL_IACT_RTR_CCLS(FSM_CEIL_IACT_RTR_CCLS),
-        .FSM_CEIL_WGHT_RTR_CCLS(FSM_CEIL_WGHT_RTR_CCLS)
+        .FSM_CEIL_WGHT_RTR_CCLS(FSM_CEIL_WGHT_RTR_CCLS),
+        .PSUM_ROTATION  (PSUM_ROTATION)
     ) router_configurator_inst (
         .clk_i                        (clk_i),
         .rst_n                        (rst_n),
@@ -2587,6 +2598,8 @@ end
         .reset_cycle_i                (reset_cycle),
         .iact_rotation_i              (iact_rotation_on),
         .iact_turn_i                  (iact_turn),
+        .psum_rotation_i              (psum_rotation),
+        .psum_turn_i                  (psum_turn),
         .router_mode_iact_o           (router_mode_iact),
         .router_mode_wght_o           (router_mode_wght),
         .router_mode_psum_o           (router_mode_psum),

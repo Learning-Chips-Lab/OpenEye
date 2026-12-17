@@ -204,6 +204,8 @@ class LayerParameters:
         self.iact_x_line_repetitions = 1
         self.iact_rotation = 0          # 1: the rows of a package take turns in sending the iacts
         self.iact_rotation_rows = 1     # rows that take turns per part of a row (used_Y_cluster, else 1)
+        self.psum_rotation = 0          # 1: the rows of a package take turns in storing the results
+        self.psum_rotation_rows = 1     # rows that take turns per output row (used_Y_cluster, else 1)
         self.iact_group_rows = 1        # rows that take turns per channel group (used_Y_cluster, else 1)
         self.different_kernels_per_calculation = 1
         self.channel_div_trans = 0
@@ -325,6 +327,49 @@ class LayerParameters:
         if self.iact_rotation:
             n = self.used_Y_cluster
             self.iact_x_line_repetitions = math.ceil(self.iact_x_line_repetitions / n) * n
+
+    def _set_psum_rotation(self, params, allowed=True):
+        """Let the cluster rows of a package take turns in storing the results.
+
+        Without rotation only the psum buffer of the first row of a package holds biases and results.
+        With rotation row k of a package (n = used_Y_cluster rows) stores the output steps k, k + n, ...
+        (an output step is one output row, or one x block of it), so a psum buffer holds only every n-th
+        step. All rows use the same addresses: step s is at address (s // n) * psum addresses per step.
+        The number of steps must be a multiple of n. Not with tiles along the output rows.
+        Needs the hardware for it (PSUM_ROTATION, see open_eye_parameters.py).
+        """
+        n = self.used_Y_cluster
+        steps = int(self.psum_buffer_rows) * int(self.iact_x_line_repetitions)
+        self.psum_rotation = int(
+            allowed
+            and params.PSUM_ROTATION
+            and params.SERIAL
+            and params.Clusters_Y > 1
+            and n > 1
+            and (n & (n - 1)) == 0
+            and "depthwise" not in self.layer_name
+            and not self.fully_connected
+            and not self.gemm_mode
+            and self.tile is None
+            and steps % n == 0
+        )
+        self.psum_rotation_rows = n if self.psum_rotation else 1
+
+    def _without_psum_rotation(self, params):
+        """Switch the psum rotation off after the read-out values were computed (tiles along the rows,
+        or one psum PAGU level too few for the loop over the rows of a package)."""
+        self._set_psum_rotation(params, allowed=False)
+        self.output_cycles *= self.used_Y_cluster
+        self.psum_output_words = int(
+            (self.output_cycles * self.filter_slots * params.Clusters * params.NUM_GLB_PSUM) / math.ceil(params.DMA_BITWIDTH / 32)
+        )
+        self.get_pagu_values(params)
+        if "depthwise" not in self.layer_name or self._wants_quantized_output(params):
+            self._set_quantized_readout(params)
+
+    def psum_steps(self, rows):
+        """Output steps (output row, x block) that one psum buffer holds for `rows` output rows."""
+        return int(rows) * int(self.iact_x_line_repetitions) // self.psum_rotation_rows
 
     def _rotation_possible(self, params):
         n = self.used_Y_cluster
@@ -935,9 +980,11 @@ class LayerParameters:
             (row_clusters - 1, 0, 1),
             # rows of packages
             (math.ceil(self.needed_clusters / row_clusters) - 1, 0, self._cluster_index(row_clusters, params)),
-            # output rows
+            # rows of a package that take turns in storing the output rows (psum rotation)
+            (self.psum_rotation_rows - 1, 0, params.Clusters_X),
+            # output rows (with psum rotation: groups of psum_rotation_rows output rows)
             (
-                self.iact_x_line_repetitions * self.psum_size_y - 1,
+                self.psum_steps(self.psum_size_y) - 1,
                 math.ceil(self.filter_slots / kernels),
                 0,
             ),
@@ -1119,8 +1166,10 @@ class LayerParameters:
         self.iact_x_pos_inc = self.strideX * (params.NUM_GLB_PSUM * (self.Y_Cluster_Packages * params.Clusters_X))
         self.iact_words_per_compute = ((self.needed_Iact_writes * self.kernel_size[1]) * self.used_channels) + 1
 
+        self._set_psum_rotation(params)
         self.output_cycles = (
-            math.ceil(self.calc_Y / self.strideY) * self.iact_x_line_repetitions / self.different_kernels_per_calculation
+            math.ceil(self.calc_Y / self.strideY) * self.iact_x_line_repetitions
+            / self.different_kernels_per_calculation / self.psum_rotation_rows
         )
         self.psum_output_words = int(
             (self.output_cycles * self.filter_slots * params.Clusters * params.NUM_GLB_PSUM) / math.ceil(params.DMA_BITWIDTH / 32)
@@ -1132,6 +1181,9 @@ class LayerParameters:
         self.calculate_transmission_cycles(params)
         self.calculate_needed_refreshes_mx(params)
         self.get_pagu_values(params)
+        if self.psum_rotation and sum(1 for limit in self.psum_pagu_limit if limit) > params.PAGU_LEVELS_PSUM:
+            # The rows of a package need one more loop of the psum PAGU than there are levels.
+            self._without_psum_rotation(params)
         if not is_depthwise or self._wants_quantized_output(params):
             self._set_quantized_readout(params)
         if self.tile is None:
@@ -1296,7 +1348,9 @@ class LayerParameters:
         # Psum buffer addresses of one output row of one filter set
         row_words = self.used_psum_per_PE * (1 if self.fully_connected else self.iact_x_line_repetitions)
         to_host = self.output_to_host or not self.next_layers
-        if not to_host and self._exceeds_chip(params, rows * total_sets * row_words):
+        # With psum rotation every psum buffer holds only every psum_rotation_rows-th output row.
+        rotation = self.psum_rotation_rows
+        if not to_host and self._exceeds_chip(params, rows * total_sets * row_words // rotation):
             self.needs_host_output = True
             return
 
@@ -1304,8 +1358,12 @@ class LayerParameters:
         parts = self._split_filter_sets(params, total_sets)
         if to_host:
             # The psum buffer holds one tile. Fewer filter sets per tile cost nothing, fewer rows
-            # mean that weights or activations are sent repeatedly.
+            # mean that weights or activations are sent repeatedly. Tiles along the rows have no
+            # psum rotation.
             capacity = (1 << params.BUFFER_WIDTH_PSUM) // row_words
+            if row_shapes is None and rows > capacity * rotation:
+                rotation = 1  # the rows are split anyway
+            capacity *= rotation if row_shapes is None else 1
             tile_rows = max(r for _, r in row_shapes) if row_shapes else rows
             sets = parts[0][1] if parts else total_sets
             if tile_rows * sets > capacity:
@@ -1323,6 +1381,8 @@ class LayerParameters:
                 logger.info("%s: %d parts, (first filter set, sets) = %s", needs, len(parts), parts)
         if row_shapes is None and (parts is None or len(parts) == 1):
             return
+        if row_shapes is not None and self.psum_rotation:
+            self._without_psum_rotation(params)
 
         if row_shapes is None:
             row_tiles = [copy.copy(self)]
@@ -1408,7 +1468,7 @@ class LayerParameters:
         else:
             rows = self.tile[1]
             self.psum_buffer_rows = rows
-            self.output_cycles = rows * self.iact_x_line_repetitions / self.different_kernels_per_calculation
+            self.output_cycles = self.psum_steps(rows) / self.different_kernels_per_calculation
             self.psum_output_words = int(
                 (self.output_cycles * self.filter_slots * params.Clusters * params.NUM_GLB_PSUM)
                 / math.ceil(params.DMA_BITWIDTH / 32)

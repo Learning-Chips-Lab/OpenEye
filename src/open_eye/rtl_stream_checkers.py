@@ -32,6 +32,31 @@ from open_eye.rtl_stimulus import send_enable_conv, set_input
 logger = logging.getLogger("cocotb")
 
 
+def unrotated_psum_words(words, oep, layer_params, words_per_address):
+    """The 32-bit results in the order without psum rotation.
+
+    With psum rotation (n = psum_rotation_rows) row k of a package holds the output steps (output row,
+    x block) k, k + n, ... at the addresses of step k. The read-out sends all cluster rows of an
+    address; this moves the words of row k of step s to the first row of the package at the address
+    that step s would have without rotation. The words of the other rows are not used.
+    """
+    n = int(getattr(layer_params, "psum_rotation_rows", 1))
+    if n == 1:
+        return words
+    words_per_row = words_per_address // oep.Clusters_Y
+    addresses_per_step = math.ceil(layer_params.filter_slots / layer_params.different_kernels_per_calculation)
+    steps = len(words) // words_per_address // addresses_per_step * n
+    result = []
+    for step in range(steps):
+        group, turn = divmod(step, n)
+        for address in range(addresses_per_step):
+            base = (group * addresses_per_step + address) * words_per_address
+            for cluster_row in range(oep.Clusters_Y):
+                source = base + (cluster_row + (turn if cluster_row % n == 0 else 0)) * words_per_row
+                result.extend(words[source : source + words_per_row])
+    return result
+
+
 async def _compare_stream_spatial(
     ptp,
     dut,
@@ -168,6 +193,7 @@ async def _compare_stream_spatial(
         x_repetitions = layer_parameters.iact_x_line_repetitions
         x_block_width = x_wrap_limit // max(x_repetitions, 1)
         x_block_base = 0
+        received = []
         while dut.enable_dma_o.value == 1:
             if read_data:
                 try:
@@ -179,58 +205,7 @@ async def _compare_stream_spatial(
                     logger.error("Error reading DMA output word (X/Z detected)")
                     raise Exception("X detected.")
 
-                if debug_enabled:
-                    txt_file.write(format(dma_word, f"0{oep.DMA_BITWIDTH}b") + "\n")
-
-                cluster_row, word = divmod(current_cycle, words_per_cluster_row)
-                word += cluster_row // rows_per_package * words_per_cluster_row
-                if cluster_row % rows_per_package or cluster_row >= used_rows:
-                    used_word = False
-                elif split_kernels:
-                    used_word = (
-                        word < kernels * words_per_kernel and (word % words_per_kernel) * words < x_wrap_limit
-                    )
-                else:
-                    used_word = word < values_per_transmission
-
-                if used_word:
-                    for i in range(words):
-                        if debug_enabled:
-                            storage_file.write(f"f: {f} x: {x} y: {y}\n")
-                        if 0 <= f < f_bound and 0 <= x < x_bound and 0 <= y < y_bound:
-                            raw_val = (dma_word >> (psum_bits * i)) & psum_mask
-                            target_fmap[f, x, y] = _signed(raw_val, psum_bits)
-                        x += 1
-                    if x_repetitions > 1:
-                        if x - x_block_base >= x_block_width:
-                            f += 1
-                            x = x_block_base
-                            if f == layer_parameters.filter_slots:
-                                f = 0
-                                x_block_base += x_block_width
-                                x = x_block_base
-                                if x_block_base >= x_wrap_limit:
-                                    x_block_base = 0
-                                    x = 0
-                                    y += 1
-                                    if y >= rows:
-                                        y = 0
-                    else:
-                        if x >= x_wrap_limit:
-                            x = 0
-                            f += 1
-                            if f == layer_parameters.filter_slots:
-                                f = 0
-                                y += 1
-                                if y >= rows:
-                                    y = 0
-                else:
-                    if debug_enabled:
-                        for _ in range(words):
-                            storage_file.write("Empty storage line.\n")
-                current_cycle += 1
-                if current_cycle == transmissions_per_cycle:
-                    current_cycle = 0
+                received.append(dma_word)
 
             if random.randint(1, 100) <= chance:
                 read_data = 1
@@ -241,6 +216,60 @@ async def _compare_stream_spatial(
             await Timer(ptp.clk_cycle, unit=ptp.clk_cycle_unit)
 
         cocotb.start_soon(set_input(ptp, dut.ready_dma_i, 0))
+
+        for dma_word in unrotated_psum_words(received, oep, layer_parameters, transmissions_per_cycle):
+            if debug_enabled:
+                txt_file.write(format(dma_word, f"0{oep.DMA_BITWIDTH}b") + "\n")
+
+            cluster_row, word = divmod(current_cycle, words_per_cluster_row)
+            word += cluster_row // rows_per_package * words_per_cluster_row
+            if cluster_row % rows_per_package or cluster_row >= used_rows:
+                used_word = False
+            elif split_kernels:
+                used_word = (
+                    word < kernels * words_per_kernel and (word % words_per_kernel) * words < x_wrap_limit
+                )
+            else:
+                used_word = word < values_per_transmission
+
+            if used_word:
+                for i in range(words):
+                    if debug_enabled:
+                        storage_file.write(f"f: {f} x: {x} y: {y}\n")
+                    if 0 <= f < f_bound and 0 <= x < x_bound and 0 <= y < y_bound:
+                        raw_val = (dma_word >> (psum_bits * i)) & psum_mask
+                        target_fmap[f, x, y] = _signed(raw_val, psum_bits)
+                    x += 1
+                if x_repetitions > 1:
+                    if x - x_block_base >= x_block_width:
+                        f += 1
+                        x = x_block_base
+                        if f == layer_parameters.filter_slots:
+                            f = 0
+                            x_block_base += x_block_width
+                            x = x_block_base
+                            if x_block_base >= x_wrap_limit:
+                                x_block_base = 0
+                                x = 0
+                                y += 1
+                                if y >= rows:
+                                    y = 0
+                else:
+                    if x >= x_wrap_limit:
+                        x = 0
+                        f += 1
+                        if f == layer_parameters.filter_slots:
+                            f = 0
+                            y += 1
+                            if y >= rows:
+                                y = 0
+            else:
+                if debug_enabled:
+                    for _ in range(words):
+                        storage_file.write("Empty storage line.\n")
+            current_cycle += 1
+            if current_cycle == transmissions_per_cycle:
+                current_cycle = 0
 
     if math.floor(
         layer_repetition % (layer_parameters.iact_transmissions_pe * layer_parameters.needed_wght_transmissions)

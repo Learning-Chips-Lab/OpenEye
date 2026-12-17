@@ -72,7 +72,8 @@ module router_configurator #(
     parameter CYCLE_WIDTH     = 32,
 
     parameter integer FSM_CEIL_IACT_RTR_CCLS = 1,
-    parameter integer FSM_CEIL_WGHT_RTR_CCLS = 1
+    parameter integer FSM_CEIL_WGHT_RTR_CCLS = 1,
+    parameter PSUM_ROTATION = 1  // 1: build the psum rotation (only used with more than one cluster row)
 ) (
     // Clock and Reset
     input clk_i,
@@ -90,11 +91,13 @@ module router_configurator #(
     // Iact rotation: iact_turn_i is the row of every package that sends the iacts
     input iact_rotation_i,
     input [$clog2(CLUSTER_ROWS+1)-1:0] iact_turn_i,
+    input psum_rotation_i,
+    input [$clog2(CLUSTER_ROWS+1)-1:0] psum_turn_i,
 
     // Router configuration outputs
     output     [ROUTER_MODES_IACT*CLUSTERS*NUM_GLB_IACT-1:0] router_mode_iact_o,
     output reg [ROUTER_MODES_WGHT*CLUSTERS*NUM_GLB_WGHT-1:0] router_mode_wght_o,
-    output reg [ROUTER_MODES_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] router_mode_psum_o,
+    output     [ROUTER_MODES_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] router_mode_psum_o,
 
     // Local register outputs
     output reg [CLUSTERS*NUM_GLB_PSUM-1:0] psum_choose_i_reg_o
@@ -202,13 +205,47 @@ module router_configurator #(
     end
   endgenerate
 
+  // Psum router modes: 1 PEs -> south, 2 north -> south, 3 north -> PEs, 5 GLB -> south and PEs -> GLB,
+  // 6 GLB -> south and north -> GLB, 7 GLB -> PEs and north -> GLB. The psums always run from the last
+  // row of a package up to the first one and leave there. With rotation the row of the turn takes the
+  // biases from its GLB and stores the results: the first row sends them south, the rows in between pass
+  // them on. With turn 0 these are the modes of the layer (5, 2, ..., 3). Unused rows keep mode 0.
+  localparam [ROUTER_MODES_PSUM-1:0] PSUM_PE_TO_SOUTH = 1, PSUM_PASS = 2, PSUM_TO_PE = 3, PSUM_FIRST = 5,
+                                     PSUM_STORE = 6, PSUM_STORE_LAST = 7;
+  reg [ROUTER_MODES_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] router_mode_psum_loaded;  // Modes of the layer (DMA)
+  generate
+    if (PSUM_ROTATION != 0 && CLUSTER_ROWS > 1) begin : g_psum_rotation
+      for (gcc = 0; gcc < CLUSTER_COLUMNS; gcc = gcc + 1) begin : g_psum_mode_x
+        for (gcr = 0; gcr < CLUSTER_ROWS; gcr = gcr + 1) begin : g_psum_mode_y
+          localparam [TURN_WIDTH-1:0] ROW = gcr;
+          wire [TURN_WIDTH-1:0] row_in_package = ROW & (needed_y_cls_reg_i - 1'b1);
+          wire                  first_row = row_in_package == {TURN_WIDTH{1'b0}};
+          wire                  last_row  = row_in_package == needed_y_cls_reg_i - 1'b1;
+          wire                  storing   = row_in_package == psum_turn_i;
+          wire [ROUTER_MODES_PSUM-1:0] rotated = first_row ? (storing ? PSUM_FIRST : PSUM_PE_TO_SOUTH)
+                                               : storing   ? (last_row ? PSUM_STORE_LAST : PSUM_STORE)
+                                               : last_row  ? PSUM_TO_PE : PSUM_PASS;
+          for (gg = 0; gg < NUM_GLB_PSUM; gg = gg + 1) begin : g_glb
+            // Row-major like the DMA stream and the users (OpenEye_Parallel, psum_pipeline)
+            localparam POS = (gcr * CLUSTER_COLUMNS + gcc) * NUM_GLB_PSUM * ROUTER_MODES_PSUM + gg * ROUTER_MODES_PSUM;
+            wire [ROUTER_MODES_PSUM-1:0] loaded = router_mode_psum_loaded[POS+:ROUTER_MODES_PSUM];
+            assign router_mode_psum_o[POS+:ROUTER_MODES_PSUM] = (psum_rotation_i & (loaded != 0)) ? rotated : loaded;
+          end
+        end
+      end
+    end else begin : g_no_psum_rotation
+      assign router_mode_psum_o = router_mode_psum_loaded;
+      wire unused_psum_rotation = &{1'b0, psum_rotation_i, psum_turn_i};
+    end
+  endgenerate
+
   reg [$clog2(CLUSTER_ROWS+1)-1:0]psum_choose_cycle_counter;
   reg [$clog2(CLUSTER_ROWS+1)-1:0]psum_choose_counter;
   always @(posedge clk_i, negedge rst_n) begin
     if (!rst_n) begin
       router_mode_iact_loaded             <= 0;
       router_mode_wght_o                  <= 0;
-      router_mode_psum_o                  <= 0;
+      router_mode_psum_loaded             <= 0;
       psum_choose_i_reg_o                 <= 0;
       psum_choose_cycle_counter            <= 0;
       psum_choose_counter                  <= 1;
@@ -284,7 +321,7 @@ module router_configurator #(
                     for (g = 0; g < NUM_GLB_PSUM; g = g + 1) begin
                       if((((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM) >= psum_mode_pos_ext)
                         &(((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM) < psum_mode_pos_ext + PSUM_WORD_BITS))begin
-                        router_mode_psum_o[cc * CLUSTER_ROWS * NUM_GLB_PSUM * ROUTER_MODES_PSUM +
+                        router_mode_psum_loaded[cc * CLUSTER_ROWS * NUM_GLB_PSUM * ROUTER_MODES_PSUM +
                                             cr * NUM_GLB_PSUM * ROUTER_MODES_PSUM +
                                             g * ROUTER_MODES_PSUM +:ROUTER_MODES_PSUM] <=
                         data_dma_i_reg_i[(cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM-psum_mode_pos_ext+:ROUTER_MODES_PSUM];

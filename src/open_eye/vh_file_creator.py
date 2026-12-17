@@ -128,6 +128,7 @@ def create_vh_file(openeye_parameter: object, filename: str = 'parameters.vh',
             txt_file.write(f"parameter DEPTHWISE_ENABLED = {openeye_parameter.DEPTHWISE_ENABLED},\n")
             txt_file.write(f"parameter MAX_POOLING = {openeye_parameter.MAX_POOLING},\n")
             txt_file.write(f"parameter AVERAGE_POOLING = {openeye_parameter.AVERAGE_POOLING},\n")
+            txt_file.write(f"parameter PSUM_ROTATION = {openeye_parameter.PSUM_ROTATION},\n")
             txt_file.write(f"parameter CHANNEL_CYCLE_WIDTH = {openeye_parameter.CHANNEL_CYCLE_WIDTH},\n")
             txt_file.write(f"parameter SIZE_X_WIDTH = {openeye_parameter.SIZE_X_WIDTH},\n")
             txt_file.write(f"parameter SIZE_Y_WIDTH = {openeye_parameter.SIZE_Y_WIDTH},\n")

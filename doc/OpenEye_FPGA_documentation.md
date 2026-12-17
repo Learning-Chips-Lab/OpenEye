@@ -321,6 +321,7 @@ All other widths are localparams in `OpenEye_FPGA.v`, derived from these and fro
 |---|---|---|
 | `TILING_ENABLED` | `1` | `0` drops the registers `psum_addr_start` and `psum_addr_skip`: a layer whose results stay on the chip cannot be split anymore |
 | `QUANTIZED_OUTPUT_ENABLED` | `1` | `0` drops the register `quantize_output`: results for the host are always 32-bit psums |
+| `PSUM_ROTATION` | `1` | RTL parameter: `0` leaves the psum rotation out of `psum_pipeline` and `router_configurator` and drops the register `psum_rotation` (see 10.5.1). With one cluster row it is always 0 |
 | `PSUM_DELAY_STAGES` | `22` | Stages of the psum delay line in `OpenEye_Cluster`, at least 1. One stage works for a single cluster (MNIST, conv layers); with two cluster columns some runs hang with 1 stage, there the smallest value is not known |
 
 The first two are environment variables only and work through the `enable` expressions in `regmap.yaml`; a layer that needs a missing register raises a `ValueError`. `yosys/gatemate.mk` shows a configuration with all optional features off (GateMate A1, see [deployment](source/fpga/deployment.md)).
@@ -969,6 +970,18 @@ psum_buffer_SP.data_o        ──► psum_buffer_SP_data_r
                               ──► quantized_value_reg[0..7]
                               ──► buffer_SP_data_w_reg  (iact double-buffer write)
 ```
+
+### 10.5.1 Psum Rotation (kernels over several cluster rows)
+
+A kernel that spans a package of n cluster rows computes one output row with all of them. The psums run inside the PE clusters from the last row of the package up to the first one and leave there. Without rotation the first row also takes the biases from its psum buffer (router mode 5: GLB → south, PEs → GLB), the rows in between pass them south (mode 2) and the last row feeds them into its PEs (mode 3, `psum_choose`). So only the psum buffer of the first row holds biases and results.
+
+With the register `psum_rotation` (n a power of two, `layer_parameters._set_psum_rotation`) the rows of a package take turns: row k stores the output steps k, k + n, k + 2n, ... (an output step is one output row, or one x block of it with `iact_x_line_repetitions > 1`). All rows use the same addresses, step s is at address `(s / n) × psum addresses per step`, so every psum buffer holds only every n-th step and n times more output rows fit (fewer tiles).
+
+- `psum_pipeline.v` counts the turn (`psum_turn_o`): after the last filter set of a step the next row takes over at the first address of the step (`psum_row_start`); only after the last row the addresses go on (`psum_buffer_addr_next`, with `psum_addr_skip`).
+- `router_configurator.v` sets the psum router modes of the turn: the storing row takes the biases from its GLB and sends them south (mode 6; mode 7 if it is the last row: GLB → PEs) and takes the results from the north into its GLB. The first row sends its PE results south (mode 1), the rows in between pass them on (mode 2), the last row feeds the biases into its PEs (mode 3). With turn 0 these are the modes of the layer. The mode vector is row-major like the DMA stream.
+- `psum_pipeline.v` finds the storing row by bit 2 of its mode (modes 4 to 7), as before.
+- The bias stream holds `rows × iact_x_line_repetitions / n` steps. The PAGU reads the rows of a package one after the other (loop with cluster increment `CLUSTER_COLUMNS`), the 32-bit read-out sends all cluster rows of an address and the host takes row k of step s (`rtl_stream_checkers.unrotated_psum_words`).
+- Only if the number of steps is a multiple of n, not for depthwise, dense and GEMM layers, not with tiles along the output rows, and only if the psum PAGU has a level for the extra loop (`PAGU_LEVELS_PSUM`), else the layer runs without it. `PSUM_ROTATION=0` (environment and RTL parameter) leaves the hardware out. `open_eye_parameters.py` sets it to 0 with one cluster row, and the register is only sent with `PSUM_ROTATION=1` and `CLUSTER_ROWS > 1`.
 
 ---
 

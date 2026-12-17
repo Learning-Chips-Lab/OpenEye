@@ -113,7 +113,10 @@ class PsumStreamMapper(object):
                 getattr(self.layer_params, "psum_buffer_rows", 0)
                 or math.ceil(self.layer_params.iact_size_y / int(self.layer_params.strideY))
             )
-            total_repetitions = int(self.layer_params.iact_x_line_repetitions) * rows
+            # With psum rotation every psum buffer holds only every psum_rotation_rows-th output step.
+            total_repetitions = int(self.layer_params.iact_x_line_repetitions) * rows // int(
+                getattr(self.layer_params, "psum_rotation_rows", 1)
+            )
             filters = int(self.layer_params.filters)
 
             if filters <= 0 or block_length <= 0 or total_repetitions <= 0:

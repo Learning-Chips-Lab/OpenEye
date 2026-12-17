@@ -175,6 +175,7 @@ class ConvMapper(LayerMapper):
                 "fsm_psum_limit": layer_params.fsm_psum_limit,
                 "iact_x_pos_inc": layer_params.iact_x_pos_inc,
                 "iact_rotation": layer_params.iact_rotation,
+                "psum_rotation": layer_params.psum_rotation,
                 "iact_buffer_words_per_write": layer_params.iact_buffer_words_per_write,
                 "iact_words_per_compute": layer_params.iact_words_per_compute,
                 "pooling_mode": 0,

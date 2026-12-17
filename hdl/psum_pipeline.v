@@ -26,6 +26,7 @@ module psum_pipeline #(
     parameter PSUM_OUTPUT_WORDS = 2,
     parameter LOOP_LIMIT_SIZE = 12,
     parameter PAGU_LEVELS = 5,
+    parameter PSUM_ROTATION = 1,  // 1: build the psum rotation (only used with more than one cluster row)
     parameter CLUSTER_SELECT_WIDTH = CLUSTERS == 1 ? 1 : $clog2(CLUSTERS),
     parameter TRANS_PSUM_WIDTH = 16,
     parameter CYCLE_WIDTH = 32,
@@ -67,6 +68,7 @@ module psum_pipeline #(
     input wire       store_in_psum,
     input wire [BUFFER_WIDTH-1:0] psum_addr_start,
     input wire [BUFFER_WIDTH-1:0] psum_addr_skip,
+    input wire       psum_rotation,                               // 1: the rows of a package take turns in storing the results
     input wire       send_data_out,
     input wire       quantize_output,                             // 1: send the quantized results to the host
     input wire [LOOP_LIMIT_SIZE-1:0] quant_filter_cycles,         // Read cycles per filter pair, 0: one factor for all
@@ -94,7 +96,8 @@ module psum_pipeline #(
     output wire quant_stall,
     output reg [PSUM_FSM_STATE_WIDTH-1:0] fsm_psum_current_state,
     output reg [CYCLE_WIDTH-1:0] fsm_psum_cycle,
-    output reg psum_transmitted
+    output reg psum_transmitted,
+    output reg [$clog2(CLUSTER_ROWS+1)-1:0] psum_turn_o           // Row of a package that stores the current results
 );
   // Wide enough for the index of every quantization factor.
   localparam FILTER_INDEX_WIDTH = QUANT_AMOUNT > 4 ? $clog2(QUANT_AMOUNT) : 2;
@@ -146,6 +149,13 @@ module psum_pipeline #(
   wire [EXT_WIDTH-1:0] filters_ext = {{(EXT_WIDTH-FILTERS_WIDTH){1'b0}}, filters};
   wire [BUFFER_WIDTH-1:0] psum_buffer_addr_next = psum_buffer_addr_storage + filters_ext[BUFFER_WIDTH-1:0]
                                                 + (last_filter_set ? psum_addr_skip : {BUFFER_WIDTH{1'b0}});
+  // Psum rotation: row k of a package stores the output rows (and x blocks) k, k + n, ... After the
+  // last filter set of an output row the next row of the package takes over at the same addresses;
+  // only after the last row the addresses go on.
+  reg  [BUFFER_WIDTH-1:0] psum_row_start;                          // First address of the current output row
+  localparam ROTATION = PSUM_ROTATION != 0 && CLUSTER_ROWS > 1;
+  wire psum_turn_back = ROTATION && psum_rotation && last_filter_set && (psum_turn_o != needed_y_cls_reg - 1'b1);
+  wire [BUFFER_WIDTH-1:0] psum_addr_following = psum_turn_back ? psum_row_start : psum_buffer_addr_next;
   reg [BUFFER_WIDTH-1:0] psum_buffer_addr_array [CLUSTER_COLUMNS-1:0][CLUSTER_ROWS-1:0][((NUM_GLB_PSUM+1)/2)-1:0];
   reg [COLUMN_WIDTH-1:0] fsm_x_cl_psum;
   reg [ROW_WIDTH-1:0] fsm_y_cl_psum;
@@ -287,6 +297,8 @@ module psum_pipeline #(
         end
       end
       psum_buffer_addr_storage    <= 0;
+      psum_row_start              <= 0;
+      psum_turn_o                 <= 0;
       filter_set_cnt              <= 0;
       psum_enable_i_reg           <= 0;
       psum_ready_i_reg            <= 0;
@@ -414,6 +426,8 @@ module psum_pipeline #(
           storage_cycles      <= 0;
           if (compute_reg) begin
             psum_buffer_addr_storage <= psum_addr_start;
+            psum_row_start           <= psum_addr_start;
+            psum_turn_o              <= 0;
             filter_set_cnt           <= 0;
             for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
               for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
@@ -560,12 +574,18 @@ module psum_pipeline #(
               psum_buffer_en_w       <= 0;
               if (storage_cycles == needed_psum_storage_cycles_reg - 1) begin
                 storage_cycles <= 0;
-                psum_buffer_addr_storage <= psum_buffer_addr_next;
+                psum_buffer_addr_storage <= psum_addr_following;
                 filter_set_cnt <= last_filter_set ? 0 : filter_set_cnt + 1;
+                if (psum_turn_back) begin
+                  psum_turn_o <= psum_turn_o + 1'b1;
+                end else if (last_filter_set) begin
+                  psum_turn_o    <= 0;
+                  psum_row_start <= psum_buffer_addr_next;
+                end
                 for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
                   for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
                     for (g_psum = 0; g_psum < (NUM_GLB_PSUM+1)/2; g_psum = g_psum + 1) begin
-                      psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_buffer_addr_next;
+                      psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_addr_following;
                     end
                   end
                 end
