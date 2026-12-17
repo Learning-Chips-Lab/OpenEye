@@ -202,6 +202,8 @@ class LayerParameters:
         self.iact_x_add_up = 0
         self.y_lines_per_calculation = 1
         self.iact_x_line_repetitions = 1
+        self.iact_rotation = 0          # 1: the rows of a package take turns in sending the iacts
+        self.iact_rotation_rows = 1     # rows that take turns (used_Y_cluster with rotation, else 1)
         self.different_kernels_per_calculation = 1
         self.channel_div_trans = 0
 
@@ -304,6 +306,30 @@ class LayerParameters:
                 # The quantizers read filter pairs, the PAGU cannot pair up 3 kernels.
                 self.different_kernels_per_calculation = 2
             # Currently disabled - process one Y line at a time
+        self._set_iact_rotation(params)
+
+    def _set_iact_rotation(self, params):
+        """Let the cluster rows of a package take turns in sending the iacts.
+
+        Without rotation the first row of a package sends all iacts and the iact_stream_constructors of
+        the other rows hold a copy that is never read. With rotation row k of a package stores only the
+        parts k, k + n, k + 2n, ... of every row (n = used_Y_cluster) and sends them, the routers pass them
+        on to the other rows. The parts of a row are rounded up to a multiple of n; the extra columns are
+        computed and dropped like the other columns beyond psum_size_x. n must be a power of two.
+        IACT_ROTATION=0 (environment) switches it off.
+        """
+        n = self.used_Y_cluster
+        self.iact_rotation = int(
+            int(os.getenv("IACT_ROTATION") or 1) != 0
+            and params.Clusters_Y > 1
+            and n > 1
+            and (n & (n - 1)) == 0
+            and self.iact_x_line_repetitions > 1
+            and "depthwise" not in self.layer_name
+        )
+        self.iact_rotation_rows = n if self.iact_rotation else 1
+        if self.iact_rotation:
+            self.iact_x_line_repetitions = math.ceil(self.iact_x_line_repetitions / n) * n
 
     def calculate_used_Y_cluster(self, params):
         """Calculate the cluster rows per kernel (a package) and the number of packages.
@@ -376,6 +402,8 @@ class LayerParameters:
             self.iact_x_add_up = (self.psum_size_x + self.psum_add_up) * self.strideX
         else:
             needed_cycles = math.ceil(self.needed_cluster_rows / packages_y)
+            if self.iact_rotation:
+                needed_cycles = self.iact_x_line_repetitions  # rounded up to a multiple of the rows of a package
             total_x_slots = pes_x * self.needed_clusters * needed_cycles
             self.psum_add_up = (total_x_slots - (self.psum_size_x % total_x_slots)) % total_x_slots
             self.needed_clusters = clusters_x * packages_y
@@ -675,7 +703,10 @@ class LayerParameters:
     def calculate_used_refreshes(self, params):
         """Calculate total number of refresh cycles needed to execute this layer."""
         pes_per_line = (self.available_X_Cluster_Packages // self.different_kernels_per_calculation) * params.PEs_X
-        spatial_refreshes = math.ceil(self.output_shape[2] * math.ceil(self.output_shape[1] / pes_per_line))
+        parts_per_row = math.ceil(self.output_shape[1] / pes_per_line)
+        if self.iact_rotation:
+            parts_per_row = self.iact_x_line_repetitions  # rounded up to a multiple of the rows of a package
+        spatial_refreshes = math.ceil(self.output_shape[2] * parts_per_row)
         filter_passes = math.ceil(math.ceil(self.filters / self.different_kernels_per_calculation) / self.used_psum_per_PE)
         self.Used_refreshes = math.ceil(self.iact_transmissions_pe * spatial_refreshes * filter_passes)
 
@@ -773,9 +804,9 @@ class LayerParameters:
 
         # === IACT Read PAGU ===
         repeat_inc = self.channel_div_trans * params.NUM_GLB_PSUM * self.strideX
-        if self.Y_Cluster_Packages != 1 or params.Clusters_X != 1:
+        if self.Y_Cluster_Packages != 1 or params.Clusters_X != 1 or self.iact_rotation:
             repeat_inc = self.channel_div_trans * self.needed_Iact_writes * params.NUM_GLB_IACT
-            cluster_span = (params.Clusters_X * self.Y_Cluster_Packages) - 1
+            cluster_span = (params.Clusters_X * self.Y_Cluster_Packages * self.iact_rotation_rows) - 1
             if cluster_span * (params.NUM_GLB_PSUM * self.strideX) < self.kernel_shape[0] - 1:
                 repeat_inc += cluster_span * ((params.NUM_GLB_PSUM + 1) * self.strideX) - self.kernel_shape[0]
         channel_words = math.ceil(self.iact_buffer_words_per_write / self.diff_iact_layer)
@@ -784,7 +815,7 @@ class LayerParameters:
             ((self.channel_div_trans * self.needed_Iact_writes) - 1, self.iact_repetitions_per_write),  # one computation
             (math.ceil(self.diff_iact_layer) - 1, channel_words),                                     # channel groups
             (0 if is_depthwise else self.needed_wght_cycles - 1, 0),                                  # filter sets
-            (self.iact_x_line_repetitions - 1, repeat_inc),                                           # parts of a row
+            (self.iact_x_line_repetitions // self.iact_rotation_rows - 1, repeat_inc),                # parts of a row
             (self.psum_size_y - 1, self.iact_repetitions_per_write * self.strideY),                   # output rows
         )
 
@@ -1034,12 +1065,15 @@ class LayerParameters:
             ) + 12
 
         full_temp = self.needed_Iact_writes * self.channel_div_trans
+        # Input columns that two neighboring parts stored in one iact_stream_constructor share. With
+        # rotation a constructor stores every n-th part only.
+        stored_parts = self.iact_x_line_repetitions // self.iact_rotation_rows
         dilation_pes = (self.kernel_shape[0] - self.strideX) - (
-            (self.available_X_Cluster_Packages - 1) * params.NUM_GLB_PSUM * self.strideX
+            (self.available_X_Cluster_Packages * self.iact_rotation_rows - 1) * params.NUM_GLB_PSUM * self.strideX
         )
         dilation_pes = max(0, dilation_pes) if is_depthwise else math.ceil(max(0, dilation_pes) / params.NUM_GLB_IACT)
         less_temp = full_temp - (dilation_pes * self.channel_div_trans)
-        self.iact_repetitions_per_write = (self.iact_x_line_repetitions - 1) * less_temp + full_temp
+        self.iact_repetitions_per_write = (stored_parts - 1) * less_temp + full_temp
         self.iact_buffer_words_per_write = (
             self.iact_repetitions_per_write * y_size * self.diff_iact_layer
         )

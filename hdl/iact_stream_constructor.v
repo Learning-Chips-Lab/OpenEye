@@ -99,7 +99,11 @@ module iact_stream_constructor #(
     input      [                       KERNEL_WIDTH-1:0] wght_size_x_i,
     input      [                       STRIDE_WIDTH-1:0] stride_x_i,
     input                                                fully_connected_i,
-    input      [                       SIZE_X_WIDTH-1:0] x_pos_inc,
+    input      [                       SIZE_X_WIDTH-1:0] x_pos_inc,          // Distance of two stored parts of a row
+    // Iact rotation: the rows of a package take turns in sending. Only the sending row reads its RAM.
+    input                                                rotation_i,
+    input                                                source_i,           // This row sends the next iacts (rotation only)
+    output                                               enc_done_o,         // Pulse: the iacts of a computation are sent
     input      [                          ADDRWIDTH-1:0] needed_iact_buffer_words_i,
     input      [                COMPUTE_CYCLE_WIDTH-1:0] iact_words_per_compute,
     // Level 0 of the read loops runs during one computation, the others step once per computation.
@@ -109,6 +113,7 @@ module iact_stream_constructor #(
     input      [                WR_LEVELS*ADDRWIDTH-1:0] wr_addr_inc
 );
   wire single_channel = !fully_connected_i && (iact_channels_per_pe_i == 1);
+  wire sending;  // This constructor sends; the others only select the PEs of their cluster (iact_choose_o)
   reg                           ram_wr_en;
   reg                           configured;
   reg                           ram_rd_en;
@@ -189,6 +194,9 @@ module iact_stream_constructor #(
     // Read addresses. The loops above level 0 step at the end of each computation.
     wire [ADDRWIDTH-1:0] rd_addr_next;
     wire                 last_enc_cycle = fsm_enc_cycle == iact_words_per_compute;
+    // Without rotation the first row of a package sends, the routers pass the iacts down.
+    assign sending    = rotation_i ? source_i : (fsm_row_offset == 0);
+    assign enc_done_o = (fsm_enc_current_state == ENCODE) & last_enc_cycle;
     pagu #(
         .LEVELS     (RD_LEVELS - 1),
         .LIMIT_WIDTH(LIMIT_SIZE_IACT),
@@ -197,7 +205,7 @@ module iact_stream_constructor #(
         .clk_i  (clk_i),
         .rst_ni (rst_ni),
         .clear_i((fsm_enc_current_state == IDLE) & enable_store),
-        .step_i ((fsm_enc_current_state == ENCODE) & last_enc_cycle),
+        .step_i ((fsm_enc_current_state == ENCODE) & last_enc_cycle & sending),
         .limit_i(rd_loop_limit[RD_LEVELS*LIMIT_SIZE_IACT-1:LIMIT_SIZE_IACT]),
         .inc_i  (rd_addr_inc[RD_LEVELS*ADDRWIDTH-1:ADDRWIDTH]),
         .addr_o (),
@@ -254,7 +262,7 @@ module iact_stream_constructor #(
                 // PE and conv layers stalled without iacts.
                 current_iact_cycle_mod_reg <= 0 - NUM_GLB_IACT;
                 ram_inc_counter            <= ~0;
-                if (fsm_row_offset == 0) begin
+                if (sending) begin
                   ram_rd_en <= 1;
                 end
               end
@@ -264,7 +272,7 @@ module iact_stream_constructor #(
             fsm_enc_cycle <= fsm_enc_cycle + 1;
             ram_rd_en     <= 0;
             iact_enable_o <= 0;
-            if (fsm_row_offset == 0) begin
+            if (sending) begin
               ram_rd_en             <= 1;
               if (!enc_first_word) begin
                 iact_enable_o <= {((NUM_GLB_IACT)){1'b1}};
@@ -313,17 +321,22 @@ module iact_stream_constructor #(
               end
               //All Iacts per Computing Cycle are transmitted
               if (!single_channel || (ram_inc_counter != {CHANNELS_WIDTH{1'b1}})) enc_first_word <= 0;
-              ram_rd_addr            <= ram_rd_addr + 1;
-              rd_cycle_loop_cnt_0    <= rd_cycle_loop_cnt_0 + 1;
-              if (rd_cycle_loop_cnt_0 == rd_loop_limit[LIMIT_SIZE_IACT-1:0]) begin
-                rd_cycle_loop_cnt_0  <= 0;
-                rd_addr_0            <= rd_addr_0_next;
-                ram_rd_addr          <= rd_addr_0_next;
+              // A row that does not send keeps its read addresses for its next turn.
+              if (sending) begin
+                ram_rd_addr            <= ram_rd_addr + 1;
+                rd_cycle_loop_cnt_0    <= rd_cycle_loop_cnt_0 + 1;
+                if (rd_cycle_loop_cnt_0 == rd_loop_limit[LIMIT_SIZE_IACT-1:0]) begin
+                  rd_cycle_loop_cnt_0  <= 0;
+                  rd_addr_0            <= rd_addr_0_next;
+                  ram_rd_addr          <= rd_addr_0_next;
+                end
               end
             end
             if (last_enc_cycle) begin
-              ram_rd_addr                <= rd_addr_next;
-              rd_addr_0                  <= rd_addr_next;
+              if (sending) begin
+                ram_rd_addr              <= rd_addr_next;
+                rd_addr_0                <= rd_addr_next;
+              end
               fsm_enc_current_state      <= IDLE;
               rd_cycle_loop_cnt_0        <= 0;
               current_iact_cycle_mod_reg <= 0;
@@ -415,8 +428,10 @@ reg enable_write_to_storage;
           end
 
           WRITE_TO_MEMORY: begin
+            // With rotation every row stores its own parts of the input row, otherwise some
+            // configurations store the whole row.
             if (((CLUSTER_ROWS != 1 & (CLUSTER_ROWS * PE_Y >= 2 * wght_size_x_i)) | CLUSTER_COLUMNS != 1) |
-            (NUM_GLB_IACT != 1)) begin
+            (NUM_GLB_IACT != 1) | rotation_i) begin
               enable_write_to_storage <= 0;
               if (x_pos_in_w_cycle >= x_range_lower_bound) begin
                 if (x_pos_in_w_cycle < x_range_lower_bound + iact_values_per_cluster_transmit) begin

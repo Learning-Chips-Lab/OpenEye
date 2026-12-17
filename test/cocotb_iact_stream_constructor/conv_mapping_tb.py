@@ -46,7 +46,7 @@ async def convolution_window(dut):
         return sum(value << (i * width) for i, value in enumerate(values))
 
     for name in ("reset_cycle_i", "params", "enable_config", "enable_store",
-                 "enable_converter", "storage_i", "fully_connected_i"):
+                 "enable_converter", "storage_i", "fully_connected_i", "rotation_i", "source_i"):
         getattr(dut, name).value = 0
     config = {
         "params": x_start,

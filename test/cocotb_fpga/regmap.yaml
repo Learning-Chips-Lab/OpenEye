@@ -68,3 +68,4 @@ registers:
   - {name: iact_last_x, width: int(SIZE_X_WIDTH) + 1}
   - {name: iact_last_y, width: int(SIZE_Y_WIDTH) + 1}
   - {name: psum_x_add_up, width: int(SIZE_X_WIDTH)}
+  - {name: iact_rotation, width: 1, enable: int(CLUSTER_ROWS) > 1}

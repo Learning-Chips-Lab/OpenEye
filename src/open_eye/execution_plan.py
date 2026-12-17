@@ -331,6 +331,7 @@ def _log_layer_summaries(layer_parameters):
     if os.environ.get("DUMP_LAYER_PARAMS"):
         extra_keys = {
             "iact_x_line_repetitions",
+            "iact_rotation",
             "iact_words_per_compute",
             "needed_Iact_writes",
             "channel_div_trans",

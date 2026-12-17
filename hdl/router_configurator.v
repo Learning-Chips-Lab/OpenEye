@@ -89,9 +89,12 @@ module router_configurator #(
     input [CYCLE_WIDTH-1:0] fsm_cycle_i,
     input [DMA_BITWIDTH-1:0] data_dma_i_reg_i,
     input reset_cycle_i,
+    // Iact rotation: iact_turn_i is the row of every package that sends the iacts
+    input iact_rotation_i,
+    input [$clog2(CLUSTER_ROWS+1)-1:0] iact_turn_i,
 
     // Router configuration outputs
-    output reg [ROUTER_MODES_IACT*CLUSTERS*NUM_GLB_IACT-1:0] router_mode_iact_o,
+    output     [ROUTER_MODES_IACT*CLUSTERS*NUM_GLB_IACT-1:0] router_mode_iact_o,
     output reg [ROUTER_MODES_WGHT*CLUSTERS*NUM_GLB_WGHT-1:0] router_mode_wght_o,
     output reg [ROUTER_MODES_PSUM*CLUSTERS*NUM_GLB_PSUM-1:0] router_mode_psum_o,
 
@@ -111,11 +114,45 @@ module router_configurator #(
   // branch still has to elaborate.
   localparam PSUM_CHOOSE_ROW_BITS = CLUSTER_COLUMNS * NUM_GLB_PSUM;
 
+  localparam TURN_WIDTH = $clog2(CLUSTER_ROWS+1);
+  // Iact router modes: [5:4] source (0 center, 1 north, 2 side, 3 south), [3:0] destinations
+  // (bit 0 center, 1 north, 2 side, 3 south).
+  localparam [1:0] SRC_CENTER = 2'd0, SRC_NORTH = 2'd1, SRC_SOUTH = 2'd3;
+  reg [ROUTER_MODES_IACT*CLUSTERS*NUM_GLB_IACT-1:0] router_mode_iact_loaded;  // Modes of the layer (DMA)
+
+  // With rotation the sending row of a package takes its iacts from its iact_stream_constructor and
+  // sends them to its PEs and to both neighbors in the package. The rows above it take them from the
+  // south and pass them north, the rows below take them from the north and pass them south. With
+  // the first row as sender these are the modes of the layer (9, 25, 17). Unused rows keep mode 0.
+  genvar gcc, gcr, gg;
+  generate
+    for (gcc = 0; gcc < CLUSTER_COLUMNS; gcc = gcc + 1) begin : g_iact_mode_x
+      for (gcr = 0; gcr < CLUSTER_ROWS; gcr = gcr + 1) begin : g_iact_mode_y
+        localparam [TURN_WIDTH-1:0] ROW = gcr;
+        wire [TURN_WIDTH-1:0] row_in_package = ROW & (needed_y_cls_reg_i - 1'b1);
+        wire                  first_row = row_in_package == {TURN_WIDTH{1'b0}};
+        wire                  last_row  = row_in_package == needed_y_cls_reg_i - 1'b1;
+        wire [1:0]            source    = row_in_package == iact_turn_i ? SRC_CENTER
+                                        : row_in_package <  iact_turn_i ? SRC_SOUTH : SRC_NORTH;
+        // Destinations: south (bit 3), north (bit 1), center (bit 0)
+        wire                  to_north  = !first_row & (source != SRC_NORTH);
+        wire                  to_south  = !last_row  & (source != SRC_SOUTH);
+        wire [5:0]            rotated   = {source, to_south, 1'b0, to_north, 1'b1};
+        for (gg = 0; gg < NUM_GLB_IACT; gg = gg + 1) begin : g_glb
+          localparam POS = gcc * CLUSTER_ROWS * NUM_GLB_IACT * ROUTER_MODES_IACT + gcr * NUM_GLB_IACT * ROUTER_MODES_IACT
+                         + gg * ROUTER_MODES_IACT;
+          wire [ROUTER_MODES_IACT-1:0] loaded = router_mode_iact_loaded[POS+:ROUTER_MODES_IACT];
+          assign router_mode_iact_o[POS+:ROUTER_MODES_IACT] = (iact_rotation_i & (loaded != 0)) ? rotated : loaded;
+        end
+      end
+    end
+  endgenerate
+
   reg [$clog2(CLUSTER_ROWS+1)-1:0]psum_choose_cycle_counter;
   reg [$clog2(CLUSTER_ROWS+1)-1:0]psum_choose_counter;
   always @(posedge clk_i, negedge rst_n) begin
     if (!rst_n) begin
-      router_mode_iact_o                  <= 0;
+      router_mode_iact_loaded             <= 0;
       router_mode_wght_o                  <= 0;
       router_mode_psum_o                  <= 0;
       psum_choose_i_reg_o                 <= 0;
@@ -162,7 +199,7 @@ module router_configurator #(
                   for (g = 0; g < NUM_GLB_IACT; g = g + 1) begin
                     if(((cc*NUM_GLB_IACT + cr*CLUSTER_COLUMNS*NUM_GLB_IACT + g)>=(fsm_cycle_i    *(DMA_BITWIDTH/ROUTER_MODES_IACT)))
                       &((cc*NUM_GLB_IACT + cr*CLUSTER_COLUMNS*NUM_GLB_IACT + g)< ((fsm_cycle_i+1)*(DMA_BITWIDTH/ROUTER_MODES_IACT))))begin
-                      router_mode_iact_o[cc * CLUSTER_ROWS * NUM_GLB_IACT * ROUTER_MODES_IACT +
+                      router_mode_iact_loaded[cc * CLUSTER_ROWS * NUM_GLB_IACT * ROUTER_MODES_IACT +
                                           cr * NUM_GLB_IACT * ROUTER_MODES_IACT +
                                           g * ROUTER_MODES_IACT +:ROUTER_MODES_IACT] <=
                       data_dma_i_reg_i[(cc*NUM_GLB_IACT+cr*CLUSTER_COLUMNS*NUM_GLB_IACT+g-fsm_cycle_i*(DMA_BITWIDTH/ROUTER_MODES_IACT))
@@ -208,7 +245,7 @@ module router_configurator #(
         psum_choose_i_reg_o <= (2 ** (PSUM_CHOOSE_ROW_BITS) - 1);
       end
       if (reset_cycle_i) begin
-        router_mode_iact_o              <= 0;
+        router_mode_iact_loaded         <= 0;
         psum_choose_i_reg_o                 <= 0;
       end
     end

@@ -913,6 +913,19 @@ RAM_SP[0..31].data_o ──► buffer_SP_data_r[0..32×64-1]
                     OpenEye_Parallel.iact_data_i / enable_i / choose_i
 ```
 
+### 10.2.1 Iact Rotation (kernels over several cluster rows)
+
+A kernel with more columns than a cluster has PE rows spans a package of `n = needed_y_cls_reg` cluster rows (5x5: 2, 11x11: 4). Without rotation the first row of a package sends all iacts and the routers pass them down (modes 9, 25, 17); the `iact_stream_constructor`s of the other rows store a copy that is never read.
+
+With the layer register `iact_rotation` the rows take turns:
+
+- Row k of a package stores only the parts k, k + n, k + 2n, ... of every input row. It starts at `x_start + k * iact_x_pos_inc` and steps by `n * iact_x_pos_inc`, so every constructor RAM holds about 1/n of the data and more input rows fit before a layer has to be split into tiles.
+- A counter (`g_iact_rotation` in `OpenEye_FPGA.v`) counts the computations: channel groups (`iact_channel_max_cycles`), filter sets (`needed_wght_cycles`) and parts of an input row (`iact_x_line_repetitions`). The sending row is `part & (n - 1)`; `n` must be a power of two. The turn changes 8 cycles after the last iacts of a computation were sent.
+- Only the sending constructor reads its RAM and steps its read PAGU; the others select the PEs of their cluster (`iact_choose`) as before.
+- `router_configurator.v` derives the iact router modes from the turn: the sending row takes its own iacts and sends them to its PEs and to both neighbors in the package, the rows above take them from the south and pass them north, the rows below take them from the north and pass them south. With row 0 as sender these are the modes of the layer. `router_iact.v` is unchanged.
+
+`layer_parameters.py` switches it on for conv layers with `used_Y_cluster` a power of two above 1 and more than one part per input row, and rounds the parts up to a multiple of n; the extra columns are computed and dropped like the other columns beyond `psum_size_x`. `IACT_ROTATION=0` (environment) switches it off. With one cluster row the register is not sent and the logic is removed. Not yet done: rotation over channel groups when an input row has only one part, and the psum routers.
+
 ### 10.3 Weight Loading (host → wght_buffer_SP)
 
 Two 24-bit rows per 64-bit DMA word; assembled into a word covering all cluster rows:

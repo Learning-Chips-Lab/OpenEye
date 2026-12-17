@@ -12,6 +12,9 @@ lint_off -rule PINCONNECTEMPTY -file "*OpenEye_Cluster.v" -match "*iact_pass_*"
 // pagu.v gives the current and the next address, every instance needs only one of them.
 lint_off -rule PINCONNECTEMPTY -file "*.v" -match "*'next_o'*"
 lint_off -rule PINCONNECTEMPTY -file "*iact_stream_constructor.v" -match "*'addr_o'*"
+// The iact rotation counts the computations of the first iact_stream_constructor only, all
+// constructors finish them in the same cycle.
+lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'enc_done_w'*"
 // adder_tree.valid_o is not used by the PE.
 lint_off -rule PINMISSING -file "*PE.v" -match "*valid_o*"
 
