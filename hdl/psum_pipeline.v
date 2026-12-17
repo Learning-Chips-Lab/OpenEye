@@ -122,6 +122,17 @@ module psum_pipeline #(
   localparam PSUM_LANE_WIDTH = $clog2(NUM_GLB_PSUM+PSUM_OUTPUT_WORDS+1);
   localparam DMA_HOLD_WIDTH = 2;                                   // Results held back while the host is not ready, 0 to 2
   localparam BIAS_CYCLE_WIDTH = 8;                                 // DMA words per row of the psum buffer
+  // Dense layers get one bias per DMA word, in the lowest bits. The word can be narrower than the cell of
+  // the psum buffer (one value per MAC): the bits above it are 0.
+  localparam CELL_WIDTH = TRANS_BITWIDTH_PSUM * PARALLEL_MACS;
+  localparam FC_BIAS_WIDTH = DMA_BITWIDTH < CELL_WIDTH ? DMA_BITWIDTH : CELL_WIDTH;
+  wire [CELL_WIDTH-1:0] fc_bias_ext;
+  assign fc_bias_ext[FC_BIAS_WIDTH-1:0] = data_dma_i_reg[FC_BIAS_WIDTH-1:0];
+  generate
+    if (CELL_WIDTH > FC_BIAS_WIDTH) begin : g_fc_bias_ext
+      assign fc_bias_ext[CELL_WIDTH-1:FC_BIAS_WIDTH] = {(CELL_WIDTH-FC_BIAS_WIDTH){1'b0}};
+    end
+  endgenerate
 
   reg [CHANNEL_CYCLE_WIDTH-1:0] storage_cycles;
   reg [TRANS_PSUM_WIDTH-1:0] output_word_cnt;                      // DMA words of the unquantized output that were sent
@@ -359,7 +370,7 @@ module psum_pipeline #(
               if (fully_connected_layer) begin
                 for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
                   for (g_psum = 0; g_psum < (NUM_GLB_PSUM+1)/2; g_psum = g_psum + 1) begin
-                    psum_buffer_data_w[fsm_x_cl_psum*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+cr_psum*CLUSTER_COLUMNS*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+g_psum*TRANS_BITWIDTH_PSUM*PARALLEL_MACS+:TRANS_BITWIDTH_PSUM*PARALLEL_MACS] <= data_dma_i_reg[TRANS_BITWIDTH_PSUM*PARALLEL_MACS-1:0];
+                    psum_buffer_data_w[fsm_x_cl_psum*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+cr_psum*CLUSTER_COLUMNS*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+g_psum*CELL_WIDTH+:CELL_WIDTH] <= fc_bias_ext;
                   end
                 end
                 psum_buffer_en_w <= 0;

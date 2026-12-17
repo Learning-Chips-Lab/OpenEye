@@ -4,6 +4,7 @@
 # For more details, see the LICENSE file in the root directory of this project.
 
 """Independent check of the Dense reference used by FPGA regressions."""
+import multiprocessing
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,12 +20,12 @@ def test_dense_reference(k, n, monkeypatch):
     bias = rng.integers(-100, 101, size=n, dtype=np.int64)
     activations[0] = 0
     weights[0, :] = 0
-    layer = SimpleNamespace(layer_name="Dense", iact_size_x=k, filters=n)
-    dram = SimpleNamespace(weights=[None, weights], fmap=[None, activations], bias=[None, bias])
+    layer = SimpleNamespace(layer_name="dense", iact_size_x=k, filters=n)
+    dram = SimpleNamespace(weights={"dense": weights}, fmap={"dense": [activations]}, bias={"dense": bias})
 
     def no_manager():
         pytest.fail("Dense reference unexpectedly started a multiprocessing manager")
 
-    monkeypatch.setattr(tum.mp, "Manager", no_manager)
-    actual = tum.collect_results(1, layer, dram, serial=True)
+    monkeypatch.setattr(multiprocessing, "Manager", no_manager)
+    actual = tum.collect_results(layer, dram, serial=True)
     assert [actual[i] for i in range(n)] == (weights @ activations + bias).tolist()
