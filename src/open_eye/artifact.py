@@ -202,34 +202,69 @@ class ArtifactBuilder:
         """Embed the expected final output for on-target self-test."""
         self.reference = bytes(ref_bytes)
 
+    @staticmethod
+    def demo_transfers(demo_path, layers=None):
+        """(layer_id, repetition, stream file) of a demo directory, in send order.
+
+        The FPGA testbench writes demo/layer_<name>/dma_stream_input.txt and,
+        for further transmissions (tiles), dma_stream_input_<r>.txt. `layers`
+        gives the layer names in net order; without it the directory must
+        hold one layer. The old layout layer_<n>_<r>/dma_stream_input.txt
+        is still read if no names are given.
+        """
+        demo_path = Path(demo_path)
+        if layers:
+            dirs = [demo_path / f"layer_{name}" for name in layers]
+            missing = [str(d) for d in dirs if not d.is_dir()]
+            if missing:
+                raise FileNotFoundError("missing layer directories: " + ", ".join(missing))
+        else:
+            old = []
+            for d in demo_path.glob("layer_[0-9]*_[0-9]*"):
+                m = re.fullmatch(r"layer_([0-9]+)_([0-9]+)", d.name)
+                if m and (d / "dma_stream_input.txt").exists():
+                    old.append((int(m.group(1)), int(m.group(2)), d / "dma_stream_input.txt"))
+            if old:
+                return sorted(old)
+            dirs = sorted(d for d in demo_path.glob("layer_*")
+                          if (d / "dma_stream_input.txt").exists())
+            if len(dirs) > 1:
+                raise ValueError(f"{demo_path} holds {len(dirs)} layers "
+                                 f"({', '.join(d.name for d in dirs)}): give their names in net order")
+        transfers = []
+        for layer_id, d in enumerate(dirs):
+            files = []
+            for f in d.glob("dma_stream_input*.txt"):
+                m = re.fullmatch(r"dma_stream_input(?:_([0-9]+))?\.txt", f.name)
+                if m:
+                    files.append((int(m.group(1) or 0), f))
+            if not files:
+                raise FileNotFoundError(f"no dma_stream_input*.txt in {d}")
+            transfers += [(layer_id, repetition, f) for repetition, f in sorted(files)]
+        if not transfers:
+            raise FileNotFoundError(f"no layer stream directories in {demo_path}")
+        return transfers
+
     @classmethod
-    def from_demo_dir(cls, demo_path, hw_hash=0):
+    def from_demo_dir(cls, demo_path, hw_hash=0, layers=None):
         """Build from a test/cocotb_fpga/demo style directory.
 
-        Reads layer_<n>_<r>/dma_stream_input.txt (decimal words) in
-        (layer, repetition) order. The last transfer gets the readback,
-        sized and referenced from its dma_stream_ref.txt (binary words).
+        Reads the input streams (decimal words) in the order of
+        demo_transfers. The last transfer gets the readback, sized and
+        referenced from the dma_stream_ref.txt (binary words) of its layer.
         Patch metadata is not recoverable from the text dumps; use
         add_layer_from_stream for runtime input injection.
         """
-        demo_path = Path(demo_path)
-        dirs = []
-        for d in demo_path.glob("layer_[0-9]*_[0-9]*"):
-            m = re.fullmatch(r"layer_([0-9]+)_([0-9]+)", d.name)
-            if m and (d / "dma_stream_input.txt").exists():
-                dirs.append((int(m.group(1)), int(m.group(2)), d))
-        if not dirs:
-            raise FileNotFoundError(f"no layer_*_* stream directories in {demo_path}")
-        dirs.sort()
+        transfers = cls.demo_transfers(demo_path, layers)
 
         builder = cls(hw_hash=hw_hash)
-        for layer_id, repetition, d in dirs:
-            with open(d / "dma_stream_input.txt") as f:
+        for layer_id, repetition, stream_file in transfers:
+            with open(stream_file) as f:
                 words = [int(line) for line in f if line.strip()]
             builder.add_layer_from_words(words, layer_id, repetition)
 
         # Reference output of the last transfer defines the readback.
-        ref_file = dirs[-1][2] / "dma_stream_ref.txt"
+        ref_file = transfers[-1][2].parent / "dma_stream_ref.txt"
         if ref_file.exists():
             with open(ref_file) as f:
                 ref_words = [int(line, 2) for line in f if line.strip()]
@@ -366,6 +401,8 @@ def main(argv=None):
 
     p_build = sub.add_parser("build", help="build from a demo stream directory")
     p_build.add_argument("demo_dir")
+    p_build.add_argument("layers", nargs="*",
+                         help="layer names in net order (demo_dir/layer_<name>)")
     p_build.add_argument("-o", "--output", default="model.oeye")
     p_build.add_argument("--hw-hash", type=lambda v: int(v, 0), default=0)
 
@@ -375,7 +412,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.cmd == "build":
         builder = ArtifactBuilder.from_demo_dir(args.demo_dir,
-                                                hw_hash=args.hw_hash)
+                                                hw_hash=args.hw_hash,
+                                                layers=args.layers)
         size = builder.write(args.output)
         print(f"{args.output}: {size} bytes, {len(builder.transfers)} transfers")
     elif args.cmd == "info":

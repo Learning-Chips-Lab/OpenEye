@@ -105,9 +105,15 @@ From an existing stream dump directory (as written by the cocotb test
 infrastructure into `test/cocotb_fpga/demo/`):
 
 ```console
-$ python -m open_eye.artifact build test/cocotb_fpga/demo -o model.oeye
+$ python -m open_eye.artifact build test/cocotb_fpga/demo conv2d conv2d_1 -o model.oeye
 $ python -m open_eye.artifact info model.oeye
 ```
+
+The testbench writes one directory `demo/layer_<name>/` per layer, with
+`dma_stream_input.txt` and `dma_stream_input_<r>.txt` for further tiles.
+Give the layer names in net order; with one layer in the directory they
+can be left out. `fpga/sw/generate_dma_header.py` takes the same names and
+writes the C headers of `fpga/sw/openeye_test.c` instead.
 
 Or directly from mapper output, which additionally records the
 position of the iact section so the runtime can patch new input data
