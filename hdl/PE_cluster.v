@@ -158,6 +158,7 @@ module PE_cluster #(
     `ifdef USE_INTERNAL_PARAMS_PE_cluster
       parameter  PARALLEL_MACS          = 2,
       parameter  SPARSITY_EN            = 1,  // 1=sparse mode (default), 0=dense mode
+      parameter  USE_DSP                = 0,  // 1: MACs in DSP blocks (dsp_unit)
     `else
       `include "parameters_PE_cluster.vh"
     `endif
@@ -315,6 +316,7 @@ module PE_cluster #(
             .SERIAL                (SERIAL),
             .PARALLEL_MACS         (PARALLEL_MACS),
             .SPARSITY_EN           (SPARSITY_EN),
+            .USE_DSP               (USE_DSP),
             .DEPTHWISE_ENABLED     (DEPTHWISE_ENABLED),
             .SYSTOLIC_GEMM_EN      (SYSTOLIC_GEMM_EN),
             .DATA_IACT_BITWIDTH    (DATA_IACT_BITWIDTH),

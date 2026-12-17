@@ -97,6 +97,62 @@ def test_dma_storage(tmp_path, monkeypatch, config, dma_bitwidth):
     )
 
 
+OTHER_CONFIG = FEATURES_OFF | {
+    "CLUSTER_ROWS": "4", "CLUSTER_COLUMNS": "1", "BUFFER_WIDTH_IACT": "12", "BUFFER_WIDTH_PSUM": "9",
+    "PAGU_LEVELS_PSUM": "3", "SIZE_X_WIDTH": "10", "PSUM_ROTATION": "0", "TILING_ENABLED": "0",
+}
+
+
+@pytest.mark.parametrize("generated, simulated", [(FEATURES_ON, OTHER_CONFIG), (OTHER_CONFIG, FEATURES_ON)],
+                         ids=["on_as_other", "other_as_on"])
+def test_parameters_set_the_layout(tmp_path, monkeypatch, generated, simulated, pass_parameters=True):
+    """dma_storage.v generated for one configuration works for another one through its parameters,
+    as in the Vivado IP: the Verilog expressions give the same layout as the Python ones."""
+    from cocotb_test.simulator import run
+    from open_eye import generator
+
+    set_configuration(monkeypatch, generated, 64)
+    monkeypatch.chdir(tmp_path)
+    generator.create_regmap_params_vh_file(REGMAP_DIR, str(tmp_path), str(tmp_path), str(tmp_path))
+    monkeypatch.delenv("TILING_ENABLED", raising=False)
+    monkeypatch.delenv("PAGU_LEVELS_PSUM", raising=False)
+    monkeypatch.delenv("PSUM_ROTATION", raising=False)
+    set_configuration(monkeypatch, simulated, 32)
+    parameters = generator.dma_storage_parameters(REGMAP_DIR)
+    run(
+        verilog_sources=[str(tmp_path / "dma_storage.v")],
+        includes=[str(tmp_path)],
+        toplevel="dma_storage",
+        module="test_dma_storage",
+        python_search=[os.path.dirname(os.path.abspath(__file__))],
+        parameters=parameters if pass_parameters else None,
+        compile_args=["-g2012"],
+        sim_build=str(tmp_path / "sim_build"),
+    )
+
+
+def test_without_parameters_fails(tmp_path, monkeypatch):
+    """Negative case: the defaults of the generated file do not fit the other configuration."""
+    with pytest.raises(SystemExit):
+        test_parameters_set_the_layout(tmp_path, monkeypatch, FEATURES_ON, OTHER_CONFIG, pass_parameters=False)
+
+
+def test_expression_translation():
+    """The supported forms of regmap.yaml expressions; anything else raises an error."""
+    from open_eye import generator
+
+    names = set()
+    assert generator.verilog_expr("ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))", names) == \
+        "$clog2(((CLUSTER_ROWS * CLUSTER_COLUMNS) + 1))"
+    assert generator.verilog_expr("int(PSUM_ROTATION) and int(CLUSTER_ROWS) > 1", names) == \
+        "((PSUM_ROTATION != 0) && ((CLUSTER_ROWS > 1) != 0))"
+    assert generator.verilog_expr("max(int(Psums_per_PE), 1)", names) == "((PSUM_PER_PE) > (1) ? (PSUM_PER_PE) : (1))"
+    assert names == {"CLUSTER_ROWS", "CLUSTER_COLUMNS", "PSUM_ROTATION", "PSUM_PER_PE"}
+    for bad in ("floor(CLUSTER_ROWS)", "CLUSTER_ROWS / 2", "log2(BRANCHES)"):
+        with pytest.raises(ValueError, match="cannot be translated"):
+            generator.verilog_expr(bad)
+
+
 @pytest.mark.parametrize("dma_bitwidth", [32, 64, 128])
 @pytest.mark.parametrize("config", [FEATURES_ON, FEATURES_OFF], ids=["features_on", "features_off"])
 def test_stream_is_gapless(tmp_path, monkeypatch, config, dma_bitwidth):

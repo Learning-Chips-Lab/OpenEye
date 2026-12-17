@@ -66,9 +66,11 @@
 ///   SERIAL                - Enables serial execution mode
 ///   PARALLEL_MACS         - Number of parallel MAC units
 ///   SPARSITY_EN           - Enables sparse-mode operation
+///   USE_DSP               - 1: MACs of the PEs in DSP blocks (dsp_unit)
 ///   DATA_IACT_BITWIDTH    - Width of activation data
 ///   DATA_WGHT_BITWIDTH    - Width of weight data
-///   TRANSMISSIONS         - Number of DMA transmissions
+///   TILING_ENABLED        - 1: the registers psum_addr_start/skip are sent (tiles of a layer)
+///   QUANTIZED_OUTPUT_ENABLED - 1: the register quantize_output is sent (INT8 results for the host)
 ///   TRANS_BITWIDTH_IACT   - DMA bit width for activation data
 ///   TRANS_BITWIDTH_WGHT   - DMA bit width for weight data
 ///   TRANS_BITWIDTH_PSUM   - DMA bit width for partial-sum data
@@ -98,6 +100,9 @@
 ///   data_dma_o            - DMA output data from FPGA
 ///   enable_dma_o          - DMA output-enable signal from FPGA
 ///   last_data_o           - Asserted on the final output data word
+///   debug_fsm_cycle_o     - Cycle counter of the main FSM (debug)
+///   debug_fsm_current_state - State of the main FSM (debug)
+///   debug_fsm_psum_state  - State of the PSUM FSM (debug)
 ///
 module OpenEye_FPGA #(
     //Set parameters
@@ -116,9 +121,9 @@ module OpenEye_FPGA #(
       parameter CLUSTER_COLUMNS = 2,
       parameter TRANS_WORDS = 4,
       parameter DMA_BITWIDTH  = 32,
-      parameter TRANSMISSIONS = 8,
       parameter PARALLEL_MACS = 2,
       parameter SPARSITY_EN   = 1,  // 1=sparse mode (default), 0=dense mode
+      parameter USE_DSP       = 0,  // 1: MACs of the PEs in DSP blocks (dsp_unit), 0: multiplier and adder
       parameter TRANS_BITWIDTH_IACT = 24,
       parameter TRANS_BITWIDTH_WGHT = 8,
       parameter STRIDE_ENABLED = 0,
@@ -135,6 +140,8 @@ module OpenEye_FPGA #(
       parameter MAX_POOLING = 1,      // 1: build the 2x2 max pooling behind the quantizers
       parameter AVERAGE_POOLING = 0,  // reserved, average pooling is not implemented yet
       parameter PSUM_ROTATION = 1,    // 1: build the psum rotation (only used with more than one cluster row)
+      parameter TILING_ENABLED = 1,   // 1: send psum_addr_start/skip (regmap.yaml)
+      parameter QUANTIZED_OUTPUT_ENABLED = 1,  // 1: send quantize_output (regmap.yaml)
       parameter CHANNEL_CYCLE_WIDTH = 12,
       parameter SIZE_X_WIDTH = 12,
       parameter SIZE_Y_WIDTH = 8,
@@ -161,16 +168,6 @@ module OpenEye_FPGA #(
     parameter DATA_IACT_BITWIDTH = 8,
     parameter DATA_WGHT_BITWIDTH = 8,
 
-    // Number of 64-bit DMA words gating GET_PARAMETERS's write-cycle loop
-    // into dma_storage's status-word shift register (see dma_storage.v's
-    // "Pipelined Shift Register Architecture": every transmission must be
-    // written or the whole chain misaligns by one word, corrupting every
-    // field). Must equal the generated regmap_params.vh's own TRANSMISSIONS
-    // constant. OpenEye_FPGA.v does not `include regmap_params.vh (it only
-    // consumes dma_storage's decoded output wires), so vh_file_creator
-    // derives this value for parameters_FPGA.vh from regmap.yaml with the
-    // generator's packing. The count depends on the configuration (register
-    // widths in regmap.yaml scale with the array size), so never hard-code it.
     // Per-PE psum transfer width. Must match PE.v's internal
     // TRANS_BITWIDTH_PSUM = DATA_PSUM_BITWIDTH * (SERIAL ? 1 : PARALLEL_MACS);
     // a fixed value (was 32) mismatches the generated DATA_PSUM_BITWIDTH (e.g.
@@ -296,9 +293,22 @@ module OpenEye_FPGA #(
     output wire [DMA_BITWIDTH-1 : 0] data_dma_o,
     output wire                      enable_dma_o,
 
-    output wire last_data_o
+    output wire last_data_o,
+
+    // Debug outputs, e.g. for an ILA
+    output wire [CYCLE_WIDTH-1:0]          debug_fsm_cycle_o,        // Cycle counter of the main FSM
+    output wire [FSM_STATE_WIDTH-1:0]      debug_fsm_current_state,  // State of the main FSM
+    output wire [PSUM_FSM_STATE_WIDTH-1:0] debug_fsm_psum_state      // State of the PSUM FSM
 
 );
+
+  // Layout of the parameter stream (generated from regmap.yaml): the localparams of every register
+  // and TRANSMISSIONS, the number of DMA words of GET_PARAMETERS. They are functions of the
+  // parameters above, so they follow a configuration set at elaboration (e.g. in the Vivado IP).
+  // dma_storage includes the same file with the same parameters.
+`include "regmap_params.vh"
+  // TRANSMISSIONS in the width of fsm_cycle (CYCLE_WIDTH is at most 32)
+  localparam [CYCLE_WIDTH-1:0] TRANSMISSION_WORDS = TRANSMISSIONS[CYCLE_WIDTH-1:0];
 
   //#######################
   // Reset Synchronization
@@ -1138,7 +1148,9 @@ end
   // --- PSUM FSM state registers ---
   wire [CYCLE_WIDTH-1:0] fsm_psum_cycle;            // Cycle counter within the current PSUM FSM state.
   wire [PSUM_FSM_STATE_WIDTH-1:0] fsm_psum_current_state;    // Current PSUM FSM state (one of PSUM_IDLE … SEND_PSUM_TO_IACT).
-  //assign debug_fsm_psum_state = fsm_psum_current_state; // Expose PSUM state on debug port.
+  assign debug_fsm_psum_state    = fsm_psum_current_state;
+  assign debug_fsm_current_state = fsm_current_state;
+  assign debug_fsm_cycle_o       = fsm_cycle;
 
   wire        psum_transmitted;           // Handshake flag: 1 once psum_ready_o from OpenEye_Parallel confirms receipt.
 
@@ -1370,7 +1382,7 @@ end
               // non-shifting dma_storage architecture (an extra write to
               // an already-terminal per-field register is a no-op), but
               // corrupting on the new pipelined shift-register one.
-              if (fsm_cycle < TRANSMISSIONS) begin
+              if (fsm_cycle < TRANSMISSION_WORDS) begin
                 write_dma_en   <= 1;
               end
               // Shifted from TRANSMISSIONS+1 to TRANSMISSIONS to match the
@@ -1384,7 +1396,7 @@ end
               // data_dma_i_reg directly, not through dma_storage's shift
               // chain) skip the first router_mode_iact word entirely.
               for (a = 0; a < PES * CLUSTERS; a = a + 1) begin
-                if (fsm_cycle >= TRANSMISSIONS & (((fsm_cycle - TRANSMISSIONS) * DMA_BITWIDTH <= a) & ((fsm_cycle - 4) * DMA_BITWIDTH > a))) begin
+                if (fsm_cycle >= TRANSMISSION_WORDS & (((fsm_cycle - TRANSMISSIONS) * DMA_BITWIDTH <= a) & ((fsm_cycle - 4) * DMA_BITWIDTH > a))) begin
                   compute_mask_reg[a] <= data_dma_i_reg[a%DMA_BITWIDTH];
                 end
               end
@@ -2486,8 +2498,44 @@ end
     // All output ports (iact_size_x, kernels_per_calc, etc.)
     // are combinational functions of the stored register contents.
     // -------------------------------------------------------------------
+    // The parameters of regmap.yaml (see the generated dma_storage.v); they set its ports and layout.
     dma_storage  #(
-
+        .DMA_BITWIDTH            (DMA_BITWIDTH),
+        .AVERAGE_POOLING         (AVERAGE_POOLING),
+        .BRANCHES                (BRANCHES),
+        .BUFFER_WIDTH_IACT       (BUFFER_WIDTH_IACT),
+        .BUFFER_WIDTH_PSUM       (BUFFER_WIDTH_PSUM),
+        .BUFFER_WIDTH_WGHT       (BUFFER_WIDTH_WGHT),
+        .CHANNEL_CYCLE_WIDTH     (CHANNEL_CYCLE_WIDTH),
+        .CLUSTER_COLUMNS         (CLUSTER_COLUMNS),
+        .CLUSTER_ROWS            (CLUSTER_ROWS),
+        .COMPUTE_CYCLE_WIDTH     (COMPUTE_CYCLE_WIDTH),
+        .CYCLE_WIDTH             (CYCLE_WIDTH),
+        .DEPTHWISE_ENABLED       (DEPTHWISE_ENABLED),
+        .FC_SIZE_WIDTH           (FC_SIZE_WIDTH),
+        .IACT_ADDR_PER_PE        (IACT_ADDR_PER_PE),
+        .IACT_RAM_CELLS          (IACT_RAM_CELLS),
+        .KERNEL_WIDTH            (KERNEL_WIDTH),
+        .LIMIT_SIZE_IACT         (LIMIT_SIZE_IACT),
+        .LIMIT_SIZE_PSUM         (LIMIT_SIZE_PSUM),
+        .MAX_POOLING             (MAX_POOLING),
+        .NUM_GLB_WGHT            (NUM_GLB_WGHT),
+        .PAGU_LEVELS_IACT_READ   (PAGU_LEVELS_IACT_READ),
+        .PAGU_LEVELS_IACT_WRITE  (PAGU_LEVELS_IACT_WRITE),
+        .PAGU_LEVELS_PSUM        (PAGU_LEVELS_PSUM),
+        .PE_POS_WIDTH            (PE_POS_WIDTH),
+        .PSUM_PER_PE             (PSUM_PER_PE),
+        .PSUM_ROTATION           (PSUM_ROTATION),
+        .QUANTIZED_OUTPUT_ENABLED(QUANTIZED_OUTPUT_ENABLED),
+        .SIZE_X_WIDTH            (SIZE_X_WIDTH),
+        .SIZE_Y_WIDTH            (SIZE_Y_WIDTH),
+        .STRIDE_ENABLED          (STRIDE_ENABLED),
+        .STRIDE_WIDTH            (STRIDE_WIDTH),
+        .TILING_ENABLED          (TILING_ENABLED),
+        .TRANS_IACT_WIDTH        (TRANS_IACT_WIDTH),
+        .TRANS_PSUM_WIDTH        (TRANS_PSUM_WIDTH),
+        .TRANS_WGHT_WIDTH        (TRANS_WGHT_WIDTH),
+        .WGHT_CYCLE_WIDTH        (WGHT_CYCLE_WIDTH)
     ) dma_storage (
         .clk_i(clk_i),
         .rst_ni(rst_n),
@@ -2629,6 +2677,7 @@ end
         .IS_TOPLEVEL(0),
         .SERIAL     (SERIAL),
         .SPARSITY_EN(SPARSITY_EN),
+        .USE_DSP    (USE_DSP),
 
         .DATA_IACT_BITWIDTH(DATA_IACT_BITWIDTH),
         .DATA_PSUM_BITWIDTH(DATA_PSUM_BITWIDTH),

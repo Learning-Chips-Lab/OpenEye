@@ -4,7 +4,8 @@
 This module generates the DMA register map infrastructure from a YAML specification.
 It produces three critical files that enable efficient parameter transfer to hardware:
 
-1. **regmap_params.vh** - Verilog parameter definitions for bit positions
+1. **regmap_params.vh** - Verilog localparams of the layout (widths, positions, TRANSMISSIONS) as
+   functions of the module parameters
 2. **regmap_pack.py** - Python pack/unpack functions for software
 3. **dma_storage.v** - Pipelined Verilog module that receives and unpacks DMA transmissions
 
@@ -48,6 +49,56 @@ def eval_enable(enable, ctx):
     if isinstance(enable, str):
         enable = eval(enable, {"__builtins__": {}}, ctx)
     return bool(enable)
+
+
+# Names in regmap.yaml that differ from the Verilog parameter of OpenEye_FPGA
+VERILOG_NAMES = {"Psums_per_PE": "PSUM_PER_PE", "Iacts_Addr_per_PE": "IACT_ADDR_PER_PE"}
+
+
+def verilog_expr(expr, names=None):
+    """Translate a width, count or enable expression of regmap.yaml into a Verilog constant expression.
+
+    Supported: integers, parameter names, int(), ceil(log2(x)) ($clog2, the same for integers >= 1),
+    max(a, b), + - * // **, comparisons, and/or/not. The names used are added to the set names.
+    """
+    import ast
+
+    def tr(node):
+        if isinstance(node, ast.Expression):
+            return tr(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, bool)):
+            return str(int(node.value))
+        if isinstance(node, ast.Name):
+            name = VERILOG_NAMES.get(node.id, node.id)
+            if names is not None:
+                names.add(name)
+            return name
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn, args = node.func.id, node.args
+            if fn == "int" and len(args) == 1:
+                return tr(args[0])
+            if (fn == "ceil" and len(args) == 1 and isinstance(args[0], ast.Call)
+                    and getattr(args[0].func, "id", None) == "log2" and len(args[0].args) == 1):
+                return f"$clog2({tr(args[0].args[0])})"
+            if fn == "max" and len(args) == 2:
+                a, b = tr(args[0]), tr(args[1])
+                return f"(({a}) > ({b}) ? ({a}) : ({b}))"
+        if isinstance(node, ast.BinOp):
+            ops = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.FloorDiv: "/", ast.Pow: "**"}
+            if type(node.op) in ops:
+                return f"({tr(node.left)} {ops[type(node.op)]} {tr(node.right)})"
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            ops = {ast.Gt: ">", ast.GtE: ">=", ast.Lt: "<", ast.LtE: "<=", ast.Eq: "==", ast.NotEq: "!="}
+            if type(node.ops[0]) in ops:
+                return f"({tr(node.left)} {ops[type(node.ops[0])]} {tr(node.comparators[0])})"
+        if isinstance(node, ast.BoolOp):
+            op = " && " if isinstance(node.op, ast.And) else " || "
+            return "(" + op.join(f"({tr(v)} != 0)" for v in node.values) + ")"
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return f"(({tr(node.operand)}) == 0)"
+        raise ValueError(f"regmap.yaml: expression {expr!r} cannot be translated to Verilog ({ast.dump(node)})")
+
+    return tr(ast.parse(str(expr), mode="eval"))
 
 
 def layout_registers(regmap_yaml_path):
@@ -114,6 +165,8 @@ def layout_registers(regmap_yaml_path):
             "name": reg["name"],
             "width": width,
             "width_expr": str(reg["width"]),
+            "count_expr": str(reg["count"]) if "count" in reg else None,
+            "enable_expr": str(reg.get("enable", 1)),
             "count": count,
             "value_width": value_width,
             "enabled": enabled,
@@ -124,8 +177,29 @@ def layout_registers(regmap_yaml_path):
             bitpos += width
 
     transmissions = (bitpos + dma_bitwidth - 1) // dma_bitwidth
+    layout_registers.context = comb_ctx
 
     return layout, transmissions, dma_bitwidth
+
+
+def dma_storage_parameters(regmap_yaml_path=None):
+    """Parameters of the generated dma_storage.v with their values in the current configuration."""
+    registers, _, dma_bitwidth = layout_registers(regmap_yaml_path or _default_regmap_dir())
+    names = set()
+    for reg in registers:
+        for expr in (reg["width_expr"], reg["count_expr"], reg["enable_expr"]):
+            if expr is not None:
+                verilog_expr(expr, names)
+    values = {name: _parameter_value(name, layout_registers.context) for name in sorted(names - {"DMA_BITWIDTH"})}
+    return {"DMA_BITWIDTH": dma_bitwidth} | values
+
+
+def _parameter_value(name, ctx):
+    """Value of a Verilog parameter of dma_storage in this configuration (default of the generated module)."""
+    for key in [name] + [k for k, v in VERILOG_NAMES.items() if v == name]:
+        if key in ctx:
+            return int(ctx[key])
+    raise KeyError(f"regmap.yaml uses {name}, which is no parameter of the configuration")
 
 
 def regmap_transmissions(regmap_yaml_path):
@@ -240,18 +314,32 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
 
     with open("shared_config.json", "w") as f:
         json.dump(config_data, f)
-    # 1) Write Verilog parameter file (regmap_params.vh)
+    # 1) Write the layout as Verilog localparams (regmap_params.vh). They are expressions of the
+    # parameters of the including module, so the layout follows the parameters set at elaboration
+    # (e.g. in the Vivado IP GUI). Included in the body of dma_storage and OpenEye_FPGA, so there is
+    # no include guard.
+    names = {"DMA_BITWIDTH"}
     with open(VERILOG_PARAMS_OUT, "w+") as vf:
-        vf.write("`ifndef REGMAP_PARAMS_VH\n`define REGMAP_PARAMS_VH\n\n")
-        vf.write("// Auto-generated from {}\n\n".format(YAML_FILE))
-        vf.write(f"parameter DMA_BITWIDTH = {dma_bitwidth};\n")
-        vf.write(f"parameter TRANSMISSIONS = {num_transmissions};\n\n")
-
-        vf.write("// First bit of every register in the gapless parameter stream\n")
-        for reg in (r for r in registers if r["enabled"]):
-            vf.write(f"parameter PARAMETER_POS_{reg['name']} = {reg['pos']};\n")
-        vf.write("\n")
-        vf.write("`endif // REGMAP_PARAMS_VH\n")
+        vf.write("// Auto-generated from {}\n".format(YAML_FILE))
+        vf.write("// Layout of the gapless parameter stream as functions of the module parameters.\n")
+        vf.write("// Included in the body of dma_storage and OpenEye_FPGA (no include guard).\n\n")
+        prev = None
+        for reg in registers:
+            n = reg["name"]
+            w = verilog_expr(reg["width_expr"], names)
+            c = verilog_expr(reg["count_expr"], names) if reg["count_expr"] is not None else "1"
+            e = verilog_expr(reg["enable_expr"], names)
+            vf.write(f"localparam integer REGMAP_V_{n} = {w};\n")
+            vf.write(f"localparam integer REGMAP_N_{n} = {c};\n")
+            vf.write(f"localparam integer REGMAP_W_{n} = (REGMAP_V_{n} < 1 ? 1 : REGMAP_V_{n})"
+                     f" * (REGMAP_N_{n} < 1 ? 1 : REGMAP_N_{n});  // width of the port\n")
+            vf.write(f"localparam integer REGMAP_EN_{n} = (({e}) != 0) ? 1 : 0;\n")
+            pos = "0" if prev is None else f"PARAMETER_POS_{prev} + (REGMAP_EN_{prev} != 0 ? REGMAP_W_{prev} : 0)"
+            vf.write(f"localparam integer PARAMETER_POS_{n} = {pos};  // first bit in the stream\n\n")
+            prev = n
+        vf.write(f"localparam integer REGMAP_BITS = PARAMETER_POS_{prev} + (REGMAP_EN_{prev} != 0 ? REGMAP_W_{prev} : 0);\n")
+        vf.write("localparam integer TRANSMISSIONS = (REGMAP_BITS + DMA_BITWIDTH - 1) / DMA_BITWIDTH;"
+                 "  // DMA words of the stream\n")
 
     print(f"[OK] Verilog parameters written to {VERILOG_PARAMS_OUT}.")
 
@@ -288,34 +376,37 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
 
     print(f"[OK] Python pack/unpack written to {PYTHON_OUT}.")
 
-    # 3) Write ULTRA-LOW-LUT dma_storage.v module (Pipelined Shift Structure)
+    # 3) Write dma_storage.v. The parameters get the values of this configuration as defaults;
+    # OpenEye_FPGA passes its own, so the ports and the layout follow them.
+    ctx = layout_registers.context
+    params = sorted(names - {"DMA_BITWIDTH"})
     with open(DMA_STORAGE_OUT, "w+") as dv:
-
         dv.write("// Auto-generated from {}\n//\n".format(YAML_FILE))
         dv.write("// DMA Storage Module - Pipelined Shift Register Architecture\n//\n")
-        dv.write("// Optimized for minimum LUT footprint. Eliminates the address decoder completely.\n")
-        dv.write("// Data is shifted sequentially into a configuration pipe register chain.\n\n")
-        dv.write("\n`timescale 1ns / 1ps\n")
-        dv.write("`include \"regmap_params.vh\"\n\n")
+        dv.write("// The parameter words are shifted into one register chain; every register is a fixed\n")
+        dv.write("// slice of it (no address decoder). Widths and positions are functions of the parameters\n")
+        dv.write("// (regmap_params.vh); the defaults are the configuration the file was generated for.\n\n")
+        dv.write("`timescale 1ns / 1ps\n\n")
 
-        # Module header
-        dv.write("module dma_storage (\n")
-        dv.write("    input  wire                  clk_i,\n")
-        dv.write("    input  wire                  rst_ni,           // Active-low reset\n")
-        dv.write("    input  wire                  write_en,         // Write enable from DMA\n")
-        dv.write(f"    input  wire [DMA_BITWIDTH-1:0] dma_data_i,  // Packed parameter stream\n")
-
-        # Output ports changed to WIRE!
+        dv.write("module dma_storage #(\n")
+        dv.write(f"    parameter integer DMA_BITWIDTH = {dma_bitwidth}")
+        for p in params:
+            dv.write(f",\n    parameter integer {p} = {_parameter_value(p, ctx)}")
+        dv.write("\n) (\n    clk_i,\n    rst_ni,\n    write_en,\n    dma_data_i")
         for reg in registers:
-            dv.write(f"    output wire [{reg['width']-1}:0] {reg['name']},\n")
-        dv.seek(dv.tell()-2)  # Last comma removal
+            dv.write(f",\n    {reg['name']}")
         dv.write("\n);\n\n")
+        dv.write("`include \"regmap_params.vh\"\n\n")
+        dv.write("  input  wire                    clk_i;\n")
+        dv.write("  input  wire                    rst_ni;      // Active-low reset\n")
+        dv.write("  input  wire                    write_en;    // Write enable from DMA\n")
+        dv.write("  input  wire [DMA_BITWIDTH-1:0] dma_data_i;  // Packed parameter stream\n")
+        for reg in registers:
+            dv.write(f"  output wire [REGMAP_W_{reg['name']}-1:0] {reg['name']};\n")
+        dv.write("\n")
 
-        # Internal Pipeline Register Chain
         dv.write("  // Flat pipeline chain register to capture all transmissions\n")
         dv.write("  reg [(DMA_BITWIDTH * TRANSMISSIONS)-1:0] pipe_chain_reg;\n\n")
-
-        # Pipelined Shift Block
         dv.write("  // Sequential Shift Register Logic\n")
         dv.write("  always @(posedge clk_i, negedge rst_ni) begin\n")
         dv.write("      if (!rst_ni) begin\n")
@@ -326,18 +417,18 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
         dv.write("      end\n")
         dv.write("  end\n\n")
 
-        # Continuous Assignments for Zero-LUT Bit Slicing
-        dv.write("  // Continuous Assignments: Fixed wire routing from the pipeline chain\n")
         dv.write("  // After TRANSMISSIONS words, word 0 is in the lowest stage. The chain then holds\n")
         dv.write("  // the gapless parameter stream, so a register may span several words.\n")
+        dv.write("  // A disabled register is not sent; its port is constant 0.\n")
+        dv.write("  generate\n")
         for reg in registers:
-            if not reg["enabled"]:
-                dv.write(f"  assign {reg['name']} = {reg['width']}'d0;  // disabled in this configuration\n")
-                continue
-            pname = f"PARAMETER_POS_{reg['name']}"
-            dv.write(f"  assign {reg['name']} = pipe_chain_reg[{pname} + {reg['width']-1} : {pname}];\n")
-
-        dv.write("\nendmodule\n")
+            n = reg["name"]
+            dv.write(f"    if (REGMAP_EN_{n} != 0) begin : g_{n}\n")
+            dv.write(f"      assign {n} = pipe_chain_reg[PARAMETER_POS_{n} +: REGMAP_W_{n}];\n")
+            dv.write(f"    end else begin : g_{n}_off\n")
+            dv.write(f"      assign {n} = {{REGMAP_W_{n}{{1'b0}}}};\n")
+            dv.write("    end\n")
+        dv.write("  endgenerate\n\nendmodule\n")
 
     print(f"[OK] Pipelined dma_storage module written to {DMA_STORAGE_OUT}.")
 

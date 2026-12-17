@@ -87,16 +87,7 @@ def create_vh_file(openeye_parameter: object, filename: str = 'parameters.vh',
     toplevel = toplevel or gtu.load_env_to_variable("TOPLEVEL", "")
     if toplevel == "OpenEye_FPGA":
         gtu.delete_files_in_directory('demo/')
-        # Derive the status-word count from regmap.yaml with the generator's
-        # own packing. It used to be read back from a CWD-relative
-        # shared_config.json, which every runner creates *before* running the
-        # generator, so the value came from whichever configuration ran last
-        # (or defaulted to 8 in a fresh directory). A count that differs from
-        # dma_storage's shift chain misaligns every decoded field, leaving
-        # trans_cycles_* at 0 and the FSM stuck in GET_IACT.
-        import open_eye.generator as regmap_generator
-        TRANSMISSIONS = regmap_generator.regmap_transmissions(
-            gtu.load_env_to_variable("REGMAP_DIR", regmap_dir))
+        # TRANSMISSIONS is no parameter: OpenEye_FPGA computes it from regmap_params.vh.
         with open(filename, 'w') as txt_file:
             txt_file.write(f"parameter CLUSTER_ROWS  = {openeye_parameter.Clusters_Y},\n")
             txt_file.write(f"parameter CLUSTER_COLUMNS  = {openeye_parameter.Clusters_X},\n")
@@ -114,9 +105,9 @@ def create_vh_file(openeye_parameter: object, filename: str = 'parameters.vh',
             txt_file.write(f"parameter DMA_BITWIDTH = {openeye_parameter.DMA_BITWIDTH},\n")
             txt_file.write(f"parameter PARALLEL_MACS = {openeye_parameter.PARALLEL_MACS},\n")
             txt_file.write(f"parameter SPARSITY_EN = {openeye_parameter.SPARSITY_EN},\n")
+            txt_file.write(f"parameter USE_DSP = {openeye_parameter.USE_DSP},\n")
             txt_file.write(f"parameter TRANS_BITWIDTH_IACT = {openeye_parameter.IACT_Trans_Bitwidth},\n")
             txt_file.write(f"parameter TRANS_BITWIDTH_WGHT = {openeye_parameter.WGHT_Trans_Bitwidth},\n")
-            txt_file.write(f"parameter TRANSMISSIONS = {TRANSMISSIONS},\n")
             txt_file.write(f"parameter STRIDE_ENABLED = {openeye_parameter.STRIDE_ENABLED},\n")
             txt_file.write(f"parameter CYCLE_WIDTH = {openeye_parameter.CYCLE_WIDTH},\n")
             txt_file.write(f"parameter LIMIT_SIZE_IACT = {openeye_parameter.LIMIT_SIZE_IACT},\n")
@@ -129,6 +120,8 @@ def create_vh_file(openeye_parameter: object, filename: str = 'parameters.vh',
             txt_file.write(f"parameter MAX_POOLING = {openeye_parameter.MAX_POOLING},\n")
             txt_file.write(f"parameter AVERAGE_POOLING = {openeye_parameter.AVERAGE_POOLING},\n")
             txt_file.write(f"parameter PSUM_ROTATION = {openeye_parameter.PSUM_ROTATION},\n")
+            txt_file.write(f"parameter TILING_ENABLED = {openeye_parameter.TILING_ENABLED},\n")
+            txt_file.write(f"parameter QUANTIZED_OUTPUT_ENABLED = {openeye_parameter.QUANTIZED_OUTPUT_ENABLED},\n")
             txt_file.write(f"parameter CHANNEL_CYCLE_WIDTH = {openeye_parameter.CHANNEL_CYCLE_WIDTH},\n")
             txt_file.write(f"parameter SIZE_X_WIDTH = {openeye_parameter.SIZE_X_WIDTH},\n")
             txt_file.write(f"parameter SIZE_Y_WIDTH = {openeye_parameter.SIZE_Y_WIDTH},\n")

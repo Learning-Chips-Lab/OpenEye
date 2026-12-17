@@ -105,6 +105,7 @@ module OpenEye_Cluster #(
     parameter TOP_CLUSTER         = 0,
     parameter PARALLEL_MACS       = 2,
     parameter SPARSITY_EN         = 1,  // 1=sparse mode (default), 0=dense mode
+    parameter USE_DSP             = 0,  // 1: MACs in DSP blocks (dsp_unit)
     parameter DATA_IACT_BITWIDTH  = 8,
     parameter DATA_PSUM_BITWIDTH  = 20,
     parameter DATA_WGHT_BITWIDTH  = 8,
@@ -278,6 +279,7 @@ module OpenEye_Cluster #(
       .PARALLEL_MACS    (PARALLEL_MACS),
       .TOP_CLUSTER      (TOP_CLUSTER),
       .SPARSITY_EN      (SPARSITY_EN),
+      .USE_DSP          (USE_DSP),
       .DEPTHWISE_ENABLED(DEPTHWISE_ENABLED),
 
       .DATA_IACT_BITWIDTH(DATA_IACT_BITWIDTH),
