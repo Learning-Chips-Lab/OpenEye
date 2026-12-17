@@ -199,21 +199,6 @@ Relevant connection summary:
 
 ---
 
-### 2.8 varlenFIFO
-
-**File:** `hdl/varlenFIFO.v`
-*(Available as a module, not instantiated in `OpenEye_FPGA`.)*
-
-A simple circular FIFO with:
-- Configurable `DATA_WIDTH` and `DEPTH`
-- `wr_en` / `rd_en` strobes
-- `new_stream_i` to reset pointers
-- `empty` / `full` status flags
-
-In `OpenEye_FPGA`, the FIFO wires are initialized but the FIFO instance is not explicitly shown in the portion of the file read; these signals are used for optional output buffering of DMA results.
-
----
-
 ## 3. Parameters
 
 ### 3.1 Architecture Parameters
@@ -525,7 +510,6 @@ The last group are products of per-layer values. The RTL does not multiply value
 | `fsm_sending_cycle[12:0]` | reg | Cycle counter within the send phase |
 | `wght_sendable` | reg | Weight stream is permitted to start |
 | `compute_reg` | reg | One-cycle `compute` pulse for OpenEye_Parallel |
-| `new_stream` | reg | Pulse to reset `varlenFIFO` |
 | `early_stream_start` | reg | Host sent data before `ready_dma_o` was high |
 
 ### 5.11 PSUM FSM State and Counters

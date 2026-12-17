@@ -339,14 +339,3 @@ Relevant connection summary:
    * - ``compute_mask_reg_port``
      - → core
      - Bit mask of active PE instances
-
-varlenFIFO
-~~~~~~~~~~
-
-**File:** ``hdl/varlenFIFO.v``
-
-A simple circular FIFO with configurable ``DATA_WIDTH`` and ``DEPTH``, ``wr_en`` /
-``rd_en`` strobes, a ``new_stream_i`` input to reset pointers, and ``empty`` / ``full``
-status flags.
-
-``OpenEye_FPGA`` does not instantiate the FIFO.

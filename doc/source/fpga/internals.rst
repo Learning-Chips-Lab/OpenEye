@@ -320,9 +320,6 @@ Dataflow / Sending State
    * - ``compute_reg``
      - reg
      - One-cycle ``compute`` pulse for OpenEye_Parallel
-   * - ``new_stream``
-     - reg
-     - Pulse to reset ``varlenFIFO``
    * - ``early_stream_start``
      - reg
      - Host sent data before ``ready_dma_o`` was high

@@ -68,8 +68,7 @@ OpenEye/
 │   ├── PE.v                    Processing element (MAC unit)
 │   ├── iact_stream_constructor.v  Converts raw pixels → sparse iact streams
 │   ├── dma_storage.v           Auto-generated register-map decoder
-│   ├── varlenFIFO.v            Variable-length FIFO
-│   ├── RST_SYNC.v              2-FF reset synchronizer
+│   ├── RST_SYNC.v              Reset synchronizer
 │   ├── RAM_SP.v / RAM_DP.v     SRAM primitives
 │   ├── router_iact/wght/psum.v  Flexible routing network
 │   └── include/

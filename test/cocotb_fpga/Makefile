@@ -47,15 +47,14 @@ COMPILE_ARGS += -I$(ROOT_DIR)
 # ==============================================================================
 # Sources & Paths
 # ==============================================================================
-HDL_PATH = $(abspath $(PWD)/../../hdl)
-VH_PATH  = $(abspath $(PWD))
+HDL_PATH = $(abspath $(CURDIR)/../../hdl)
+VH_PATH  = $(abspath $(CURDIR))
 SIM_ARGS += -v
 
 VERILOG_SOURCES += $(HDL_PATH)/OpenEye_FPGA.v
 VERILOG_SOURCES += $(HDL_PATH)/psum_pipeline.v
 VERILOG_SOURCES += $(HDL_PATH)/pagu.v
 VERILOG_SOURCES += $(HDL_PATH)/dma_storage.v
-VERILOG_SOURCES += $(HDL_PATH)/varlenFIFO.v
 VERILOG_SOURCES += $(HDL_PATH)/OpenEye_Parallel.v
 VERILOG_SOURCES += $(HDL_PATH)/OpenEye_Cluster.v
 VERILOG_SOURCES += $(HDL_PATH)/GLB_cluster.v
@@ -196,7 +195,7 @@ export
 # ==============================================================================
 # Targets
 # ==============================================================================
-ROOT_DIR := $(abspath $(PWD))
+ROOT_DIR := $(abspath $(CURDIR))
 SIM_BUILD_DIR := $(ROOT_DIR)/sim_build
 export PYTHONPATH := $(ROOT_DIR):$(PYTHONPATH)
 

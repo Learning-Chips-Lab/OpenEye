@@ -114,12 +114,6 @@ timescale 1ns / 1ps
         doc = parse_documentation(text)
         assert doc.module_name == module_file.split(".")[0]
 
-    def test_parse_af_cluster_file(self):
-        self.parse_and_compare_module_name_from_doc("af_cluster.v")
-
-    def test_parse_bano_cluster_file(self):
-        self.parse_and_compare_module_name_from_doc("bano_cluster.v")
-
     def test_parse_data_pipeline_file(self):
         self.parse_and_compare_module_name_from_doc("data_pipeline.v")
 
@@ -147,8 +141,6 @@ timescale 1ns / 1ps
     def test_parse_router_wght_file(self):
         self.parse_and_compare_module_name_from_doc("router_wght.v")
     
-    def test_parse_varlenFIFO_file(self):
-        self.parse_and_compare_module_name_from_doc("varlenFIFO.v")
 
     def test_parse_GLB_cluster_file(self):
         self.parse_and_compare_module_name_from_doc("GLB_cluster.v")

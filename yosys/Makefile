@@ -28,7 +28,7 @@ endif
 PYTHON ?= python3
 
 # dma_storage.v depends on the configuration: use the one of build/, not that of the last simulation.
-VERILOG_SRCS := $(filter-out $(HDL_DIR)/dma_storage.v $(HDL_DIR)/PE_simple.v $(HDL_DIR)/af_cluster.v $(HDL_DIR)/bano_cluster.v,$(sort $(wildcard $(HDL_DIR)/*.v)))
+VERILOG_SRCS := $(filter-out $(HDL_DIR)/dma_storage.v $(HDL_DIR)/PE_simple.v,$(sort $(wildcard $(HDL_DIR)/*.v)))
 VERILOG_SRCS += $(BUILD_DIR)/dma_storage.v
 
 TIMESTAMP ?= $(shell date +"%Y%m%d_%H%M%S")

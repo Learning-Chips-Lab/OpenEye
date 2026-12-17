@@ -1408,7 +1408,7 @@ end
         // geometry parameters from the now-stable dma_storage outputs.
         //
         // On entry each cycle:
-        // - Asserts ready_dma_o and new_stream.
+        // - Asserts ready_dma_o.
         //
         // While enable_dma_i_reg: counts fsm_cycle over the expected router
         // word count (FSM_CEIL_IACT_RTR_CCLS + WGHT + PSUM - 1).

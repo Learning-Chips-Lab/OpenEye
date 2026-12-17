@@ -8,12 +8,9 @@ TOPLEVEL_LANG ?= verilog
 
 # use VHDL_SOURCES for VHDL files
 VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/OpenEye_Wrapper.v)
-VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/varlenFIFO.v)
 VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/OpenEye_Parallel.v)
 VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/OpenEye_Cluster.v)
 VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/GLB_cluster.v)
-VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/af_cluster.v)
-VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/bano_cluster.v)
 VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/router_iact.v)
 VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/router_wght.v)
 VERILOG_SOURCES += $(abspath $(PWD)/../../hdl/router_psum.v)

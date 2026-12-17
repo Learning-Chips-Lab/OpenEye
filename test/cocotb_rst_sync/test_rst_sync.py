@@ -4,8 +4,6 @@
 # For more details, see the LICENSE file in the root directory of this project.
 """Unit test of RST_SYNC.v: asynchronous assert, release after NumStages rising edges.
 
-Known fault: rst_no is taken from stage 1, so NumStages > 2 gives the release time of 2
-(test marked xfail strict, it turns into an error once the RTL is fixed).
 With OPENEYE_RST_SYNC_TRANSPARENT the output follows the input directly.
 """
 import os
@@ -95,7 +93,6 @@ def test_rst_sync_transparent(tmp_path):
     run_sync(tmp_path, 2, transparent=True)
 
 
-@pytest.mark.xfail(raises=SystemExit, strict=True, reason="rst_no = sync_stages[1]: NumStages > 2 has no effect")
 @pytest.mark.parametrize("stages", [3, 4])
 def test_rst_sync_more_stages(tmp_path, stages):
     run_sync(tmp_path, stages)

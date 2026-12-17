@@ -51,7 +51,7 @@ def run_make(tmp_path, target="run_isolated", **settings):
     cwd = _create_workspace(workspace)
     args = [f"{name}={value}" for name, value in (DEFAULTS | settings).items()]
     python_path = os.pathsep.join(filter(None, [str(workspace / "src"), os.environ.get("PYTHONPATH")]))
-    env = os.environ | {"PWD": str(cwd), "PYTHONPATH": python_path}  # the Makefile builds its paths from $PWD
+    env = os.environ | {"PWD": str(cwd), "PYTHONPATH": python_path}  # PWD for tools that read it; the Makefile itself uses $(CURDIR)
     result = subprocess.run(["make", target, *args], cwd=cwd, env=env, capture_output=True, text=True)
     if result.returncode == 0:
         shutil.rmtree(workspace)  # kept after a failure: runs/<layer>/sim.log

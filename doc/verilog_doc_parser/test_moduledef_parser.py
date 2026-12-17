@@ -576,9 +576,6 @@ endmodule
         module_def = parse_module_def(text)
         assert module_def.module_name == module_file.split(".")[0]
 
-    def test_parse_af_cluster_file(self):
-        self.parse_and_compare_module_name_from_moduledef("af_cluster.v")
-
     def test_parse_data_pipeline_file(self):
         self.parse_and_compare_module_name_from_moduledef("data_pipeline.v")
 
@@ -606,9 +603,6 @@ endmodule
     def test_parse_router_wght_file(self):
         self.parse_and_compare_module_name_from_moduledef("router_wght.v")
     
-    def test_parse_varlenFIFO_file(self):
-        self.parse_and_compare_module_name_from_moduledef("varlenFIFO.v")
-
     def test_parse_GLB_cluster_file(self):
         self.parse_and_compare_module_name_from_moduledef("GLB_cluster.v")
 

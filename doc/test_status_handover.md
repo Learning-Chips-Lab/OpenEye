@@ -42,7 +42,7 @@ no configuration fails that passed before.
 | Suite | Result |
 |---|---|
 | `pytest -n 27 test/cocotb_fpga/test_stride_tiles.py` | 27 passed. 3x3 and 5x5 with stride 2, 11x11 with stride 4; one and two cluster columns, four cluster rows, valid padding, quantized output, weight parts, small psum buffer, following layer on the chip, pooling. Every case checks that the layer is split |
-| Small modules: `pytest -n 8 test/cocotb_{adder,adder_tree,multiplier,dsp_unit,mux,delay_cluster,quantization_unit,rst_sync,router_iact,router_wght,router_psum,router_configurator,memories,pagu,pooling_unit,dma_storage}` | 153 passed, 2 xfailed (RST_SYNC ignores `NumStages > 2`, xfail strict) |
+| Small modules: `pytest -n 8 test/cocotb_{adder,adder_tree,multiplier,dsp_unit,mux,delay_cluster,quantization_unit,rst_sync,router_iact,router_wght,router_psum,router_configurator,memories,pagu,pooling_unit,dma_storage}` | 153 passed, 2 xfailed (RST_SYNC `NumStages > 2`; fixed later on 2026-12-17, both cases pass now) |
 | `test/cocotb_router_configurator` alone | 15 passed, including `PSUM_ROTATION=0` and its wrong-reference case |
 
 ### Static checks
@@ -185,7 +185,7 @@ These come from the 2026-09-18 notes. Today gemm_layer passes 26 of 26 (OBSERVED
 - `cocotb_fpga`: `test_nets.py`, `test.py`, `tflite.py`, `OpenEye_FPGA_gemmpass_probe_tb.py` (probe, not a test), 88 of 96 conv3x3 parametrizations.
 - `cocotb_parallel`: `test_nets.py`, `test_mobilenet.py`.
 - `cocotb_wrapper` (`OpenEye_Wrapper_tb.py`, own Makefile).
-- Raw Verilog testbenches: `test/PE_dense_tb.v`, `PE_sparse_tb.v`, `PE_cluster_design/PE_cluster_tb.v`, `af_cluster/af_cluster_tb.v`, plus `test/Makefile`.
+- Raw Verilog testbenches: `test/PE_dense_tb.v`, `PE_sparse_tb.v`, `PE_cluster_design/PE_cluster_tb.v`, plus `test/Makefile`.
 - `sw_fault_injection`, `simulation` directories. (The multiplier, router and mux/demux Verilog testbenches were replaced by cocotb unit tests on 2026-12-17.)
 - 32,094 of 32,256 `test_PE_CLUSTER.py::test_pe_cluster_conv` cases.
 - Net-level tests are expected to fail on the conv write-back issue (ASSUMED) or on the stale parallel TB.
