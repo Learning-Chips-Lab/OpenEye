@@ -25,6 +25,7 @@ async def split_k_pairs(dut):
         getattr(dut, name).value = 0
     for name in ('rd_loop_limit', 'rd_addr_inc', 'wr_loop_limit', 'wr_addr_inc'):
         getattr(dut, name).value = 0
+    dut.store_i.value = 1
     dut.fully_connected_i.value = 1
     dut.iact_channels_per_pe_i.value = channels
     dut.iact_ready_i.value = (1 << banks) - 1

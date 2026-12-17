@@ -537,10 +537,14 @@ reg [1023:0] fst_path;
   wire [SIZE_X_WIDTH-1:0] iact_x_pos_inc;
   // Iact rotation (only with several cluster rows): the rows of a package take turns in sending the
   // iacts, row k stores the parts k, k + n, ... of an input row (n = needed_y_cls_reg, a power of two).
+  // With one part per input row (iact_x_line_repetitions = 1) row k stores the channel groups
+  // k, k + n, ... instead.
   localparam TURN_WIDTH = $clog2(CLUSTER_ROWS+1);
   wire                    iact_rotation;     // Register of the layer (dma_storage)
   wire                    iact_rotation_on;  // Constant 0 with one cluster row
+  wire                    iact_rot_groups;   // Rotation over channel groups
   wire [TURN_WIDTH-1:0]   iact_turn;         // Row of every package that sends the next iacts
+  wire [TURN_WIDTH-1:0]   iact_store_turn;   // Row that stores the activation in iact_input_window_q
   wire [SIZE_X_WIDTH-1:0] iact_x_step;       // Distance of two parts stored in one iact_stream_constructor
   wire                    iact_enc_done;     // The iacts of a computation are sent
   // Row k of a package starts at its k-th part
@@ -2265,6 +2269,7 @@ end
             .x_pos_inc                   (iact_x_step),
             .rotation_i                  (iact_rotation_on),
             .source_i                    (iact_turn == (ROW_J & (needed_y_cls_reg - 1'b1))),
+            .store_i                     (!iact_rot_groups | (iact_store_turn == (ROW_J & (needed_y_cls_reg - 1'b1)))),
             .enc_done_o                  (enc_done_w),
             .needed_iact_buffer_words_i  (iact_buffer_words_per_write),
             .iact_words_per_compute      (iact_words_per_compute),
@@ -2281,9 +2286,13 @@ end
     // -------------------------------------------------------------------
     // Iact rotation
     // Counts the computations (channel groups, filter sets, parts of an input row) and selects the row
-    // of every package that sends the next iacts: part & (n - 1). The routers follow iact_turn
-    // (router_configurator). The turn changes TURN_DELAY cycles after the last iacts of a computation
-    // were sent, so that they have passed the input register of OpenEye_Parallel.
+    // of every package that sends the next iacts: part & (n - 1), or group & (n - 1) with one part per
+    // input row. The routers follow iact_turn (router_configurator). The turn changes TURN_DELAY cycles
+    // after the last iacts of a computation were sent, so that they have passed the input register of
+    // OpenEye_Parallel.
+    // With rotation over channel groups, store_group counts the channel group of the activation that
+    // CONVERT_IACT puts into iact_input_window_q: the sweep runs over all rows once per channel pair,
+    // (iact_channels_per_pe + 1) / 2 pairs form a group.
     // -------------------------------------------------------------------
     if (CLUSTER_ROWS > 1) begin : g_iact_rotation
       localparam TURN_DELAY = 8;
@@ -2293,6 +2302,36 @@ end
       reg [TURN_WIDTH-1:0]          turn;
       reg [3:0]                     turn_delay;
       reg [SIZE_X_WIDTH-1:0]        x_step;
+      reg [CHANNELS_PER_PE_WIDTH-1:0] store_pair;   // Channel pair of the sweep within its group
+      reg [CHANNEL_CYCLE_WIDTH-1:0]   store_group;  // Channel group of the sweep
+      reg [TURN_WIDTH-1:0]            store_turn;   // Row that stores iact_input_window_q
+      wire [CHANNELS_PER_PE_WIDTH-1:0] pairs_per_group = (iact_channels_per_pe + 1'b1) >> 1;
+      wire sweep_step = (fsm_current_state == CONVERT_IACT) & (fsm_cycle >= 2) & (iact_channel_sending_cycle == 0);
+      wire sweep_end  = !fully_connected_layer & (current_x_ext == {{(EXT_WIDTH-LAST_X_WIDTH){1'b0}}, iact_last_x})
+                      & (current_y == iact_last_y);
+      always @(posedge clk_i, negedge rst_n) begin
+        if (!rst_n) begin
+          store_pair  <= 0;
+          store_group <= 0;
+          store_turn  <= 0;
+        end else begin
+          if (sweep_step) begin
+            store_turn <= store_group[TURN_WIDTH-1:0] & (needed_y_cls_reg - 1'b1);
+            if (sweep_end) begin
+              store_pair <= store_pair + 1'b1;
+              if (store_pair == pairs_per_group - 1'b1) begin
+                store_pair  <= 0;
+                store_group <= store_group + 1'b1;
+              end
+            end
+          end
+          if (fsm_current_state != CONVERT_IACT) begin
+            store_pair  <= 0;
+            store_group <= 0;
+            store_turn  <= 0;
+          end
+        end
+      end
       always @(posedge clk_i, negedge rst_n) begin
         if (!rst_n) begin
           rot_group  <= 0;
@@ -2302,7 +2341,7 @@ end
           turn_delay <= 0;
           x_step     <= 0;
         end else begin
-          x_step   <= iact_rotation ? iact_x_pos_inc * {{(SIZE_X_WIDTH-TURN_WIDTH){1'b0}}, needed_y_cls_reg} : iact_x_pos_inc;
+          x_step   <= (iact_rotation & !iact_rot_groups) ? iact_x_pos_inc * {{(SIZE_X_WIDTH-TURN_WIDTH){1'b0}}, needed_y_cls_reg} : iact_x_pos_inc;
           if (iact_enc_done) begin
             turn_delay <= 1;
             rot_group  <= rot_group + 1;
@@ -2321,7 +2360,8 @@ end
             turn_delay <= turn_delay + 1;
             if (turn_delay == TURN_DELAY) begin
               turn_delay <= 0;
-              turn       <= rot_part[TURN_WIDTH-1:0] & (needed_y_cls_reg - 1'b1);
+              turn       <= (iact_rot_groups ? rot_group[TURN_WIDTH-1:0] : rot_part[TURN_WIDTH-1:0])
+                          & (needed_y_cls_reg - 1'b1);
             end
           end
           if ((fsm_current_state == GET_PARAMETERS) | reset_cycle) begin
@@ -2334,14 +2374,18 @@ end
         end
       end
       assign iact_rotation_on  = iact_rotation;
+      assign iact_rot_groups   = iact_rotation & (iact_x_line_repetitions == {{(SIZE_X_WIDTH-1){1'b0}}, 1'b1});
       assign iact_turn         = turn;
+      assign iact_store_turn   = store_turn;
       assign iact_x_step       = x_step;
       // fsm_row_temp is the row in the package that Process 3 configures
-      assign iact_rot_x_offset = iact_rotation ? iact_x_pos_inc * {{(SIZE_X_WIDTH-TURN_WIDTH){1'b0}}, fsm_row_temp}
+      assign iact_rot_x_offset = (iact_rotation & !iact_rot_groups) ? iact_x_pos_inc * {{(SIZE_X_WIDTH-TURN_WIDTH){1'b0}}, fsm_row_temp}
                                                : {SIZE_X_WIDTH{1'b0}};
     end else begin : g_no_iact_rotation
       assign iact_rotation_on  = 1'b0;
+      assign iact_rot_groups   = 1'b0;
       assign iact_turn         = {TURN_WIDTH{1'b0}};
+      assign iact_store_turn   = {TURN_WIDTH{1'b0}};
       assign iact_x_step       = iact_x_pos_inc;
       assign iact_rot_x_offset = {SIZE_X_WIDTH{1'b0}};
     end

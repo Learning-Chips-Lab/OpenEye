@@ -103,6 +103,8 @@ module iact_stream_constructor #(
     // Iact rotation: the rows of a package take turns in sending. Only the sending row reads its RAM.
     input                                                rotation_i,
     input                                                source_i,           // This row sends the next iacts (rotation only)
+    // Rotation over channel groups: this row stores the activation in storage_i. 1 without it.
+    input                                                store_i,
     output                                               enc_done_o,         // Pulse: the iacts of a computation are sent
     input      [                          ADDRWIDTH-1:0] needed_iact_buffer_words_i,
     input      [                COMPUTE_CYCLE_WIDTH-1:0] iact_words_per_compute,
@@ -458,7 +460,8 @@ reg enable_write_to_storage;
               enable_write_to_storage <= 1;
             end
             ram_wr_en <= 0;
-            if (enable_write_to_storage) begin
+            // The x position counts on for activations of other rows, only the words of this row are stored.
+            if (enable_write_to_storage & store_i) begin
               for (w = 0; w < WORDS_PER_TRANS; w = w + 1) begin
                 for (r = 0; r < NUM_GLB_IACT; r = r + 1) begin
                   if ({{(EXT_WIDTH-PE_POS_WIDTH){1'b0}}, router_cycle} == r) begin

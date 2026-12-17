@@ -203,7 +203,8 @@ class LayerParameters:
         self.y_lines_per_calculation = 1
         self.iact_x_line_repetitions = 1
         self.iact_rotation = 0          # 1: the rows of a package take turns in sending the iacts
-        self.iact_rotation_rows = 1     # rows that take turns (used_Y_cluster with rotation, else 1)
+        self.iact_rotation_rows = 1     # rows that take turns per part of a row (used_Y_cluster, else 1)
+        self.iact_group_rows = 1        # rows that take turns per channel group (used_Y_cluster, else 1)
         self.different_kernels_per_calculation = 1
         self.channel_div_trans = 0
 
@@ -316,20 +317,45 @@ class LayerParameters:
         parts k, k + n, k + 2n, ... of every row (n = used_Y_cluster) and sends them, the routers pass them
         on to the other rows. The parts of a row are rounded up to a multiple of n; the extra columns are
         computed and dropped like the other columns beyond psum_size_x. n must be a power of two.
+        With one part per row the rows take turns per channel group instead (_set_iact_group_rotation).
         IACT_ROTATION=0 (environment) switches it off.
         """
+        self.iact_rotation = int(self._rotation_possible(params) and self.iact_x_line_repetitions > 1)
+        self.iact_rotation_rows = self.used_Y_cluster if self.iact_rotation else 1
+        if self.iact_rotation:
+            n = self.used_Y_cluster
+            self.iact_x_line_repetitions = math.ceil(self.iact_x_line_repetitions / n) * n
+
+    def _rotation_possible(self, params):
         n = self.used_Y_cluster
-        self.iact_rotation = int(
+        return (
             int(os.getenv("IACT_ROTATION") or 1) != 0
             and params.Clusters_Y > 1
             and n > 1
             and (n & (n - 1)) == 0
-            and self.iact_x_line_repetitions > 1
             and "depthwise" not in self.layer_name
         )
-        self.iact_rotation_rows = n if self.iact_rotation else 1
-        if self.iact_rotation:
-            self.iact_x_line_repetitions = math.ceil(self.iact_x_line_repetitions / n) * n
+
+    def _set_iact_group_rotation(self, params):
+        """Let the cluster rows of a package take turns per channel group if a row has only one part.
+
+        Row k of a package stores only the channel groups k, k + n, k + 2n, ... (n = used_Y_cluster) and
+        sends them. The hardware takes this mode if iact_rotation is set and iact_x_line_repetitions is 1.
+        The number of channel groups must be a multiple of n.
+        """
+        n = self.used_Y_cluster
+        if (
+            not self.iact_rotation
+            and self.iact_x_line_repetitions == 1
+            and self._rotation_possible(params)
+            and self.diff_iact_layer % n == 0
+        ):
+            self.iact_rotation = 1
+            self.iact_group_rows = n
+
+    def stored_channel_groups(self):
+        """Channel groups stored in one iact_stream_constructor."""
+        return self.diff_iact_layer // self.iact_group_rows
 
     def calculate_used_Y_cluster(self, params):
         """Calculate the cluster rows per kernel (a package) and the number of packages.
@@ -402,7 +428,7 @@ class LayerParameters:
             self.iact_x_add_up = (self.psum_size_x + self.psum_add_up) * self.strideX
         else:
             needed_cycles = math.ceil(self.needed_cluster_rows / packages_y)
-            if self.iact_rotation:
+            if self.iact_rotation_rows > 1:
                 needed_cycles = self.iact_x_line_repetitions  # rounded up to a multiple of the rows of a package
             total_x_slots = pes_x * self.needed_clusters * needed_cycles
             self.psum_add_up = (total_x_slots - (self.psum_size_x % total_x_slots)) % total_x_slots
@@ -704,7 +730,7 @@ class LayerParameters:
         """Calculate total number of refresh cycles needed to execute this layer."""
         pes_per_line = (self.available_X_Cluster_Packages // self.different_kernels_per_calculation) * params.PEs_X
         parts_per_row = math.ceil(self.output_shape[1] / pes_per_line)
-        if self.iact_rotation:
+        if self.iact_rotation_rows > 1:
             parts_per_row = self.iact_x_line_repetitions  # rounded up to a multiple of the rows of a package
         spatial_refreshes = math.ceil(self.output_shape[2] * parts_per_row)
         filter_passes = math.ceil(math.ceil(self.filters / self.different_kernels_per_calculation) / self.used_psum_per_PE)
@@ -804,16 +830,18 @@ class LayerParameters:
 
         # === IACT Read PAGU ===
         repeat_inc = self.channel_div_trans * params.NUM_GLB_PSUM * self.strideX
-        if self.Y_Cluster_Packages != 1 or params.Clusters_X != 1 or self.iact_rotation:
+        if self.Y_Cluster_Packages != 1 or params.Clusters_X != 1 or self.iact_rotation_rows > 1:
             repeat_inc = self.channel_div_trans * self.needed_Iact_writes * params.NUM_GLB_IACT
             cluster_span = (params.Clusters_X * self.Y_Cluster_Packages * self.iact_rotation_rows) - 1
             if cluster_span * (params.NUM_GLB_PSUM * self.strideX) < self.kernel_shape[0] - 1:
                 repeat_inc += cluster_span * ((params.NUM_GLB_PSUM + 1) * self.strideX) - self.kernel_shape[0]
-        channel_words = math.ceil(self.iact_buffer_words_per_write / self.diff_iact_layer)
+        # With rotation over channel groups a row stores and reads only its own groups.
+        groups = self.stored_channel_groups()
+        channel_words = math.ceil(self.iact_buffer_words_per_write / groups)
         self._set_loops(
             ("iact_read_limit", "iact_read_inc"),
             ((self.channel_div_trans * self.needed_Iact_writes) - 1, self.iact_repetitions_per_write),  # one computation
-            (math.ceil(self.diff_iact_layer) - 1, channel_words),                                     # channel groups
+            (groups - 1, channel_words),                                                              # channel groups
             (0 if is_depthwise else self.needed_wght_cycles - 1, 0),                                  # filter sets
             (self.iact_x_line_repetitions // self.iact_rotation_rows - 1, repeat_inc),                # parts of a row
             (self.psum_size_y - 1, self.iact_repetitions_per_write * self.strideY),                   # output rows
@@ -823,11 +851,11 @@ class LayerParameters:
         self._set_loops(
             ("iact_write_limit", "iact_write_inc"),
             (
-                math.ceil(self.iact_buffer_words_per_write / self.channel_div_trans / self.diff_iact_layer) - 1,
+                math.ceil(self.iact_buffer_words_per_write / self.channel_div_trans / groups) - 1,
                 self.channel_div_trans,
             ),
             (self.channel_div_trans - 1, 1),
-            (self.diff_iact_layer - 1, channel_words),
+            (groups - 1, channel_words),
         )
 
         self._set_psum_pagu(params)
@@ -972,6 +1000,7 @@ class LayerParameters:
         self.used_iact_addr_per_PE = self.used_channels
 
         self.diff_iact_layer = math.ceil(self.input_shape[3] / self.used_channels)
+        self._set_iact_group_rotation(params)
         if not is_depthwise:
             # Channels the hardware processes: always full groups of used_channels.
             self.padded_channels = self.diff_iact_layer * self.used_channels
@@ -1075,14 +1104,14 @@ class LayerParameters:
         less_temp = full_temp - (dilation_pes * self.channel_div_trans)
         self.iact_repetitions_per_write = (stored_parts - 1) * less_temp + full_temp
         self.iact_buffer_words_per_write = (
-            self.iact_repetitions_per_write * y_size * self.diff_iact_layer
+            self.iact_repetitions_per_write * y_size * self.stored_channel_groups()
         )
         if self.tile is not None:
             # A tile may have no padding rows; the sweep in CONVERT_IACT covers exactly these rows.
             self.iact_buffer_words_per_write = (
                 self.iact_repetitions_per_write
                 * (self.iact_size_y + 2 * self.padding_y - self.strideY + 1)
-                * self.diff_iact_layer
+                * self.stored_channel_groups()
             )
         if is_depthwise:
             self.iact_buffer_words_per_write *= params.NUM_GLB_IACT
@@ -1167,7 +1196,7 @@ class LayerParameters:
         rows = params.iact_buffer_values(parts) // (self.iact_size_x * self.padded_channels)
         # ADDRWIDTH of iact_stream_constructor; iact_buffer_words_per_write has the same width
         words = (1 << (params.BUFFER_WIDTH_IACT + 5 - math.ceil(math.log2(params.Clusters)))) - 1
-        constructor_rows = words // (self.iact_repetitions_per_write * self.diff_iact_layer)
+        constructor_rows = words // (self.iact_repetitions_per_write * self.stored_channel_groups())
         return min(rows, constructor_rows - 2 * self.padding_y), min(rows, constructor_rows)
 
     def _split_rows(self, params, max_rows=None, needs=None, to_host=False):
