@@ -741,6 +741,13 @@ reg [1023:0] fst_path;
   wire [EXT_WIDTH-1:0] iact_x_add_up_ext = {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_x_add_up};
   wire [EXT_WIDTH-1:0] iact_converter_x_ext = {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_converter_x};
   wire [EXT_WIDTH-1:0] iact_x_per_cluster_ext = {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_x_per_cluster};
+  // Start x of the next step times the line repetitions, only as wide as needed: a 32-bit product limits the clock.
+  localparam X_NEXT_WIDTH = SIZE_X_WIDTH + 2;                     // At most 2 cluster columns
+  localparam X_PROD_WIDTH = X_NEXT_WIDTH + SIZE_X_WIDTH;
+  localparam [X_NEXT_WIDTH-1:0] CLUSTER_COLUMNS_X = CLUSTER_COLUMNS;
+  wire [X_NEXT_WIDTH-1:0] iact_x_next = {2'b00, iact_converter_x} + CLUSTER_COLUMNS_X * {2'b00, iact_x_per_cluster};
+  wire [X_PROD_WIDTH-1:0] iact_x_next_prod = {{SIZE_X_WIDTH{1'b0}}, iact_x_next}
+                                           * {{X_NEXT_WIDTH{1'b0}}, iact_x_line_repetitions};
   // fsm_row is always below CLUSTER_ROWS when it is used as index.
   localparam ROW_INDEX_WIDTH = CLUSTER_ROWS == 1 ? 1 : $clog2(CLUSTER_ROWS);
   wire [ROW_INDEX_WIDTH-1:0] fsm_row_index = fsm_row[ROW_INDEX_WIDTH-1:0];
@@ -807,8 +814,7 @@ reg [1023:0] fst_path;
         if (fully_connected_layer) begin
           iact_converter_x <= iact_converter_x + (NUM_GLB_WGHT * iact_channels_per_pe >> 1);
         end else begin
-          if (((((iact_converter_x_ext + (CLUSTER_COLUMNS * iact_x_per_cluster_ext))
-               * {{(EXT_WIDTH-SIZE_X_WIDTH){1'b0}}, iact_x_line_repetitions}) >= iact_x_add_up_ext))) begin
+          if (iact_x_next_prod >= {{X_NEXT_WIDTH{1'b0}}, iact_x_add_up}) begin
             iact_converter_x <= 0;
             //if (((iact_converter_x + iact_x_per_cluster) >= iact_x_add_up) & (kernels_per_calc != 1) & (iact_x_per_cluster < iact_x_add_up)) begin
             //  iact_converter_x <= iact_x_per_cluster;

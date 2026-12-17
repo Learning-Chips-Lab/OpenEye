@@ -368,9 +368,14 @@ module psum_pipeline #(
               // landed. Only 8 of the 16 per-column addresses were filled and
               // CALCULATE_PSUM then fed X into the top of the psum chain.
               if (fully_connected_layer) begin
-                for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
-                  for (g_psum = 0; g_psum < (NUM_GLB_PSUM+1)/2; g_psum = g_psum + 1) begin
-                    psum_buffer_data_w[fsm_x_cl_psum*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+cr_psum*CLUSTER_COLUMNS*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+g_psum*CELL_WIDTH+:CELL_WIDTH] <= fc_bias_ext;
+                // Constant indices: a computed column index needs a multiplier and a shifter.
+                for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
+                  if (fsm_x_cl_psum == cc_psum[COLUMN_WIDTH-1:0]) begin
+                    for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
+                      for (g_psum = 0; g_psum < (NUM_GLB_PSUM+1)/2; g_psum = g_psum + 1) begin
+                        psum_buffer_data_w[cc_psum*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+cr_psum*CLUSTER_COLUMNS*TRANS_BITWIDTH_PSUM*NUM_GLB_PSUM+g_psum*CELL_WIDTH+:CELL_WIDTH] <= fc_bias_ext;
+                      end
+                    end
                   end
                 end
                 psum_buffer_en_w <= 0;
@@ -799,7 +804,6 @@ module psum_pipeline #(
         psum_buffer_en_r            <= 0;
         finished_cycles_psum        <= 0;
         fsm_psum_r                  <= 0;
-        fsm_x_cl_psum               <= 0;
       end
     end
   end
