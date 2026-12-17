@@ -7,60 +7,26 @@
 
 /// Module: delay_cluster
 ///
-/// Configurable delay line module for the OpenEye neural network accelerator,
-/// specifically designed to handle timing mismatches between partial sum (PSUM)
-/// data arrival and Global Buffer (GLB) readiness.
-///
-/// Description:
-///   This module implements a flexible delay mechanism that can introduce 0-8 cycles
-///   of delay for data, enable, and ready signals. It's primarily used to synchronize
-///   partial sum data arrival with GLB memory operations, preventing data loss or
-///   corruption due to timing mismatches.
-///
-/// Operation:
-///   - Uses shift register architecture for delay implementation
-///   - Supports variable delay selection (0-8 cycles)
-///   - Maintains signal relationships through delay chain
-///   - Synchronously shifts data and control signals
-///   - Handles reset conditions cleanly
-///
-/// Delay Implementation:
-///   0: Direct pass-through (no delay)
-///   1-8: Corresponding cycle delays via shift registers
-///   >8: Outputs zero (protection mode)
+/// Delay line between the psum routers and the psum output of a cluster (OpenEye_Cluster): data and
+/// enable are delayed by NUM_STAGES cycles, ready by one cycle. The delay is fixed: delay_psum_glb_i
+/// is not used (a selectable delay would also need a chain for ready). Every stage costs
+/// DATA_BITWIDTH + 1 flip-flops. NUM_STAGES comes from PSUM_DELAY_STAGES (FPGA documentation 3.7).
 ///
 /// Parameters:
-///   DATA_BITWIDTH - Width of the data path (default: 20)
-///   NUM_STAGES    - Delay of data and enable in cycles, at least 1. Every stage costs DATA_BITWIDTH + 1
-///                   registers.
+///    DATA_BITWIDTH - Width of data_i and data_o
+///    DELAY_WIDTH   - Width of delay_psum_glb_i
+///    NUM_STAGES    - Delay of data and enable in cycles, at least 1
 ///
 /// Ports:
-///   Clock and Reset:
-///     clk_i   - System clock
-///     rst_ni  - Asynchronous reset (active low)
-///
-///   Data Path:
-///     data_i[DATA_BITWIDTH-1 : 0] - Input data to be delayed
-///     data_o[DATA_BITWIDTH-1 : 0] - Delayed data output
-///
-///   Control Signals:
-///     enable_i - Input data valid signal
-///     enable_o - Delayed enable signal
-///     ready_i  - Input ready signal
-///     ready_o  - Delayed ready signal
-///
-///   Configuration:
-///     delay_psum_glb_i      - Delay amount selection (0-8 cycles)
-///
-/// Implementation Notes:
-///   - Uses wide shift registers for efficient delay implementation
-///   - Maintains separate delay chains for data and control signals
-///   - Implements synchronous data shifting on clock edge
-///   - Provides clean reset of all delay elements
-///   - Zero-outputs for invalid delay values
-///   - Efficient multiplexing of delayed outputs
-///   - No combinatorial paths between input and output
-///   - Built-in protection against invalid delay values
+///    clk_i            - Clock
+///    rst_ni           - Asynchronous reset, active low
+///    data_i           - Psums from the router
+///    enable_i         - data_i is valid
+///    ready_i          - Ready of the receiving side
+///    data_o           - data_i delayed by NUM_STAGES cycles
+///    enable_o         - enable_i delayed by NUM_STAGES cycles
+///    ready_o          - ready_i delayed by one cycle
+///    delay_psum_glb_i - Not used
 ///
 
 module delay_cluster #(
@@ -84,9 +50,9 @@ module delay_cluster #(
   // Delay registers for data, enable, and ready signals
   reg [NUM_STAGES*DATA_BITWIDTH-1:0] data_regs;
   reg [NUM_STAGES-1:0]               enable_regs;
-  reg                                ready_reg;  // only the first stage is used
+  reg                                ready_reg;  // ready is delayed by one cycle only
 
-  // Register for the current stage (updated on each clock cycle)
+  // Input of every stage: data_i for stage 0, otherwise the stage before
   wire [NUM_STAGES*DATA_BITWIDTH-1:0] data_stage;
   wire [NUM_STAGES-1:0]               enable_stage;
 
@@ -125,30 +91,10 @@ module delay_cluster #(
     end
   end
 
-  // Output multiplexer
-  // Select appropriate delay stage based on delay_psum_glb_i
+  // Output of the last stage. The delay is fixed; delay_psum_glb_i is not used. A delay
+  // selected by delay_psum_glb_i would also need a chain of ready registers like enable_regs.
   integer idx;
   always @(*) begin
-    /*
-    if (delay_psum_glb_i == 0) begin
-      idx       = 0;
-      data_o    = data_regs[DATA_BITWIDTH +: DATA_BITWIDTH];
-      enable_o  = enable_regs[0];
-      ready_o   = ready_regs[0];
-    end else if (delay_psum_glb_i <= NUM_STAGES) begin
-      // Valid delay: 1-8 cycles
-      idx       = delay_psum_glb_i - 1;
-      data_o    = data_regs[idx*DATA_BITWIDTH +: DATA_BITWIDTH];
-      enable_o  = enable_regs[idx];
-      ready_o   = ready_regs[idx];
-    end else begin
-      // Invalid delay: output zeros (protection)
-      data_o    = 0;
-      enable_o  = 1'b0;
-      ready_o   = 1'b0;
-    end
-    The ready delay needs a chain like enable_regs for this.
-    */
     idx       = NUM_STAGES - 1;
     data_o    = data_regs[idx*DATA_BITWIDTH +: DATA_BITWIDTH];
     enable_o  = enable_regs[idx];

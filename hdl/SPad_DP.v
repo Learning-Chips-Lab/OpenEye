@@ -7,87 +7,23 @@
 
 /// Module: SPad_DP
 ///
-/// The Dual-Port Scratchpad (SPad_DP) provides a high-performance, dual-port memory 
-/// interface in the OpenEye architecture. This module abstracts the underlying RAM 
-/// implementation while enabling simultaneous read and write operations for enhanced 
-/// data throughput.
-///
-/// Key Features:
-/// - True Dual-Port Access:
-///   * Simultaneous read and write operations
-///   * Independent address spaces for read/write
-///   * High-bandwidth data transfer
-///
-/// - Configurable Architecture:
-///   * Parameterized data and address widths
-///   * Flexible memory organization
-///   * Implementation strategy selection
-///
-/// - Reset-Free Design:
-///   * Intentionally omits reset functionality
-///   * Enables SRAM-based implementations
-///   * Preserves data persistence
-///
-/// - Access Constraints:
-///   * Read/Write Address Collision Prevention:
-///     When both read (re_i) and write (we_i) are active,
-///     read address (addr_r_i) and write address (addr_w_i)
-///     must be different to ensure data integrity
-///
-/// Architectural Role:
-/// The SPad_DP serves as:
-/// 1. High-bandwidth local storage
-/// 2. Double-buffered data cache
-/// 3. Parallel access memory buffer
-/// 4. Performance-critical data storage
+/// Scratchpad of a PE with one read and one write port: a RAM_DP without output register.
+/// data_o shows the word one cycle after re_i; after a cycle without re_i it is X (undefined
+/// after synthesis), see RAM_DP_generic. Reading the address that is written in the same cycle
+/// is a collision: X and an error in simulation. No reset.
 ///
 /// Parameters:
-///    DATA_WIDTH        - Data Path Configuration
-///                        Width of data words
-///                        Determines storage granularity
+///    DATA_WIDTH - Width of a word
+///    ADDR_WIDTH - Address width, 2^ADDR_WIDTH words
 ///
-///    ADDR_WIDTH       - Memory Organization
-///                        Address space size (log2)
-///                        Total capacity: 2^ADDR_WIDTH words
-///
-///    Implementation   - Hardware Strategy
-///                        0: Default implementation
-///                        Other values select specialized implementations
-///                        Enables target-specific optimizations
-///   
 /// Ports:
-/// Clock Interface:
-///    clk_i           - System Clock Input
-///                      Positive edge triggered
-///                      Synchronizes all operations
-///
-/// Write Interface:
-///    we_i           - Write Enable Input (active high)
-///                     Controls write operations
-///                     1: Write enabled
-///                     0: Write disabled
-///
-///    addr_w_i       - Write Address Bus [ADDR_WIDTH-1:0]
-///                     Specifies write location
-///                     Must differ from addr_r_i during concurrent access
-///
-///    data_i         - Write Data Bus [DATA_WIDTH-1:0]
-///                     Data to be written
-///                     Sampled on rising edge when we_i is high
-///
-/// Read Interface:
-///    re_i           - Read Enable Input (active high)
-///                     Controls read operations
-///                     1: Read enabled
-///                     0: Read disabled
-///
-///    addr_r_i       - Read Address Bus [ADDR_WIDTH-1:0]
-///                     Specifies read location
-///                     Must differ from addr_w_i during concurrent access
-///
-///    data_o         - Read Data Bus [DATA_WIDTH-1:0]
-///                     Output data from specified read address
-///                     Updates on rising edge when re_i is high
+///    clk_i    - Clock
+///    re_i     - Read enable
+///    we_i     - Write enable
+///    addr_r_i - Read address
+///    addr_w_i - Write address
+///    data_i   - Write data
+///    data_o   - Read data
 ///
 
 module SPad_DP #(
@@ -96,12 +32,7 @@ module SPad_DP #(
 ) (
     input wire clk_i,
 
-    /* 
-   * Remove reset port to make it clear that the
-   * contents of the spad cannot simply be reset.
-   * This is to make it possible to implement this SPAD
-   * as an SRAM.
-   */
+    // No reset port: the spad may be built as an SRAM, whose content cannot be reset.
     //input                         rst_ni,
 
     input  wire                  re_i,

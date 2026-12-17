@@ -37,8 +37,10 @@ def parse_documentation(text):
     # Excludes: Section headers like "Ports", "Parameters", subsection headers like "Configuration"
     # Valid: DATA_WIDTH_SUM (uppercase with underscore), psum_ready_o (lowercase with underscore), clk_i (lowercase with underscore)
     # Invalid: Ports, Parameters, Configuration, Clock (section/subsection headers without underscores)
-    # Pattern: Either ALL_CAPS with underscores, or starts with lowercase with underscores
-    port_param_name = Regex(r'(?:[A-Z][A-Z0-9_]*_[A-Z0-9_]*|[a-z_][a-z0-9_]*)[`\[\]$/%,*+()]*')
+    # Pattern: ALL_CAPS with underscores, or starts with lowercase with underscores
+    # Also accepted: ALL_CAPS without underscore (WIDTH, SERIAL), CamelCase with a capital inside (AddrWidth)
+    # and lowercase starts with capitals (clkA). A single capitalized word (Ports, Pipelined) is no name.
+    port_param_name = Regex(r'(?:[A-Z][A-Z0-9_]*_[A-Z0-9_]*|[A-Z][A-Z0-9]+(?![a-z])|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[a-z_][a-zA-Z0-9_]*)[`\[\]$/%,*+()]*')
     description_line = SkipTo(LineEnd())
 
     # brief description

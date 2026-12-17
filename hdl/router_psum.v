@@ -7,94 +7,48 @@
 
 /// Module: router_psum
 ///
-/// The Partial Sum Router (router_psum) is a critical component in the OpenEye architecture
-/// responsible for managing the flow of partial sum data between Processing Element (PE) 
-/// clusters and the Global Buffer (GLB). This router implements a flexible routing topology
-/// that supports various accumulation patterns needed for neural network computations.
+/// Psum router of a cluster, one per psum GLB. Port 0: source is the psum GLB (biases), destination
+/// the delay_cluster towards the psum output. Port 1: the PE cluster (its results as source, its
+/// psum input as destination). Port 2: source is the cluster row above, destination the row below.
 ///
-/// Key Features:
-/// - Three-Port Router Architecture:
-///   * Port 0: GLB Interface (bidirectional for partial sum storage/retrieval)
-///   * Port 1: Inter-cluster Connection (vertical routing between clusters)
-///   * Port 2: PE Cluster Interface (partial sum input/output)
-///
-/// - Configurable Routing Modes:
-///   * Single Cluster Mode: Direct PE-GLB communication
-///   * Loop Configuration: Supports chained partial sum accumulation
-///   * Multi-cluster Accumulation: Enables vertical partial sum aggregation
-///
-/// - Handshake-based Flow Control:
-///   * Ready/Enable Protocol: Matches PE cluster and GLB interfaces
-///   * Backpressure Support: Prevents data overflow
-///   * Synchronization: Ensures reliable data transfer
-///
-/// Architectural Role:
-/// The router facilitates efficient partial sum accumulation patterns by:
-/// 1. Collecting partial sums from PE clusters
-/// 2. Supporting vertical accumulation across multiple clusters
-/// 3. Managing data flow to/from the Partial Sum GLB
-/// 4. Enabling flexible accumulation schemes for different layer types
+/// router_mode_i (3 bits):
+///   0, 4: GLB -> PEs, PEs -> output (single cluster row)
+///   1: PEs -> row below
+///   2: row above -> row below
+///   3: row above -> PEs
+///   5: GLB -> row below, PEs -> output (first row of a package, storing)
+///   6: GLB -> row below, row above -> output (storing row in between, psum rotation)
+///   7: GLB -> PEs, row above -> output (storing last row, psum rotation)
+/// A package of n cluster rows uses 5, 2, ..., 3: the biases run down from the first row, the PE
+/// clusters pass the psums up to the first row, which sends them out. router_configurator.v
+/// changes the modes for the psum rotation. Mode bit 2 marks the row that stores the results
+/// (psum_pipeline.v).
 ///
 /// Parameters:
-///    DATA_WIDTH          - Partial Sum Data Path Width
-///                         Determines precision of partial sum values
-///                         Typically wider than activation/weight paths
-///                         to accommodate accumulation growth
-///   
+///    DATA_WIDTH        - Width of the psum data
+///    ROUTER_MODE_WIDTH - Width of router_mode_i (3)
+///
 /// Ports:
-/// Configuration Interface:
-///    router_mode_i [2:0] - Router Configuration Control
-///                         [2] GLB Direction Control:
-///                           1: Accept data from GLB
-///                           0: Send data to GLB
-///                         [1:0] Cluster Position Configuration:
-///                           00: Single Cluster Mode (no inter-cluster connection)
-///                           01: Topmost Cluster in accumulation loop
-///                           10: Middle Cluster in accumulation loop
-///                           11: Bottom Cluster in accumulation loop
-///                         Note: Mode '100' functions same as '000'
+///    router_mode_i     - Mode, see above
+///    ready_src_port_0  - Ready to the psum GLB
+///    data_src_port_0   - Data from the psum GLB
+///    enable_src_port_0 - Enable from the psum GLB
+///    ready_src_port_1  - Ready to the PE cluster
+///    data_src_port_1   - Results of the PE cluster
+///    enable_src_port_1 - Enable from the PE cluster
+///    ready_src_port_2  - Ready to the cluster above
+///    data_src_port_2   - Data from the cluster above
+///    enable_src_port_2 - Enable from the cluster above
+///    ready_dst_port_0  - Ready of the psum output (delay_cluster)
+///    data_dst_port_0   - Data to the psum output
+///    enable_dst_port_0 - Enable to the psum output
+///    ready_dst_port_1  - Ready of the PE cluster
+///    data_dst_port_1   - Psums into the PE cluster
+///    enable_dst_port_1 - Enable to the PE cluster
+///    ready_dst_port_2  - Ready of the cluster below
+///    data_dst_port_2   - Data to the cluster below
+///    enable_dst_port_2 - Enable to the cluster below
 ///
-/// GLB Interface (Port 0):
-///    ready_src_port_0   - GLB Source Ready Signal
-///                         Indicates GLB can provide data
-///    data_src_port_0    - GLB Source Data Bus [DATA_WIDTH-1:0]
-///                         Partial sum data from GLB
-///    enable_src_port_0  - GLB Source Valid Signal
-///                         Marks valid data from GLB
-///    ready_dst_port_0   - GLB Destination Ready Input
-///                         Indicates GLB can accept data
-///    data_dst_port_0    - GLB Destination Data [DATA_WIDTH-1:0]
-///                         Partial sum data to GLB
-///    enable_dst_port_0  - GLB Destination Valid
-///                         Marks valid data to GLB
-///
-/// Inter-cluster Interface (Port 1):
-///    ready_src_port_1   - Cluster Source Ready Signal
-///                         Flow control from adjacent cluster
-///    data_src_port_1    - Cluster Source Data [DATA_WIDTH-1:0]
-///                         Partial sums from adjacent cluster
-///    enable_src_port_1  - Cluster Source Valid Signal
-///                         Valid data from adjacent cluster
-///    ready_dst_port_1   - Cluster Destination Ready
-///                         Flow control to adjacent cluster
-///    data_dst_port_1    - Cluster Destination Data [DATA_WIDTH-1:0]
-///                         Partial sums to adjacent cluster
-///    enable_dst_port_1  - Cluster Destination Valid
-///                         Valid data to adjacent cluster
-///
-/// PE Cluster Interface (Port 2):
-///    ready_src_port_2   - PE Source Ready Signal
-///                         Flow control from PE cluster
-///    data_src_port_2    - PE Source Data Bus [DATA_WIDTH-1:0]
-///                         Partial sums from PE cluster
-///    enable_src_port_2  - PE Source Valid Signal
-///                         Valid data from PE cluster
-///    ready_dst_port_2   - PE Destination Ready
-///                         Flow control to PE cluster
-///    data_dst_port_2    - PE Destination Data [DATA_WIDTH-1:0]
-///                         Partial sums to PE cluster
-///    enable_dst_port_2  - PE Destination Valid
-///                         Valid data to PE cluster
 
 module router_psum #(
     parameter integer DATA_WIDTH = 20,

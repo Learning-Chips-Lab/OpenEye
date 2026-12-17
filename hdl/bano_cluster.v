@@ -7,42 +7,25 @@
 
 /// Module: bano_cluster
 ///
-/// The Batch Normalization (BANO) Cluster implements efficient batch normalization
-/// through binary shifting operations for the OpenEye neural network accelerator.
-///
-/// Description:
-///   This module performs simplified batch normalization by right-shifting input data
-///   by a configurable amount. This approach provides an efficient hardware implementation
-///   of scaling operations commonly used in neural networks. The module supports both
-///   serial and parallel data processing modes.
-///
-/// Operation:
-///   - Performs right shift: data_o = data_i >> bn_offset_i
-///   - Supports multiple parallel data streams in parallel mode
-///   - Maintains data validity through enable/ready handshaking
+/// Batch-normalization stub: shifts every DATA_BITWIDTH-bit value right by bn_offset_i (a logical
+/// shift, the data is unsigned) and passes enable and ready through. Not instantiated in the current
+/// design. data_i and data_o are only DATA_BITWIDTH bits wide, which fits SERIAL = 1; with
+/// SERIAL = 0 the loop over PARALLEL_MACS values indexes beyond the ports.
 ///
 /// Parameters:
-///   SERIAL          - Operation mode (1: serial, 0: parallel)
-///   PARALLEL_MACS   - Number of parallel MAC units (default: 2)
-///   DATA_BITWIDTH   - Width of input/output data words
-///   BN_OFFSET_BITS  - Bit width of the shift amount control (default: 8)
+///    SERIAL         - 1: one value, 0: PARALLEL_MACS values (see above)
+///    PARALLEL_MACS  - Number of values with SERIAL = 0
+///    DATA_BITWIDTH  - Width of a value
+///    BN_OFFSET_BITS - Width of bn_offset_i
 ///
 /// Ports:
-///   bn_offset_i[BN_OFFSET_BITS-1:0] - Shift amount control input
-///   enable_i                        - Input data valid signal
-///   enable_o                       - Output data valid signal (mirrors enable_i)
-///   ready_i                        - Upstream ready signal
-///   ready_o                       - Downstream ready signal (mirrors ready_i)
-///   data_i[DATA_BITWIDTH-1:0]      - Input data vector
-///   data_o[DATA_BITWIDTH-1:0]      - Shifted output data vector
-///
-/// Implementation Notes:
-///   - Purely combinatorial data path
-///   - Data width remains constant (no precision loss beyond shifting)
-///   - In parallel mode, processes NUM_DATA parallel streams
-///   - NUM_DATA is determined by SERIAL and PARALLEL_MACS parameters
-///   - Handshaking signals (ready/enable) are passed through without modification
-///   - All operations are performed on signed data
+///    bn_offset_i - Shift amount
+///    ready_o     - ready_i
+///    data_i      - Input values
+///    enable_i    - data_i is valid
+///    ready_i     - Ready of the receiver
+///    data_o      - Shifted values
+///    enable_o    - enable_i
 ///
 
 module bano_cluster #(

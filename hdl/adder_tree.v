@@ -1,4 +1,29 @@
+// This file is part of the OpenEye project.
+// © Fachhochschule Dortmund – University of Applied Sciences and Arts (until 2025), Universität Duisburg-Essen (since 2025).
+// SPDX-License-Identifier: SHL-2.1
+// For more details, see the LICENSE file in the root directory of this project.
+
 `timescale 1ns / 1ps
+
+/// Module: adder_tree
+///
+/// Pipelined binary adder tree: sums NUM_INPUTS values in STAGES = clog2(NUM_INPUTS) register
+/// stages (one stage for NUM_INPUTS <= 2). The inputs are padded with zeros to a power of two.
+/// The sum keeps DATA_WIDTH bits, an overflow wraps around. Every stage is enabled by the valid
+/// bit of the stage before it; a disabled stage outputs 0. valid_o is en_i delayed by STAGES cycles.
+///
+/// Parameters:
+///    NUM_INPUTS - Number of summands
+///    DATA_WIDTH - Width of every summand and of the sum
+///
+/// Ports:
+///    clk_i   - Clock
+///    rst_ni  - Asynchronous reset, active low
+///    en_i    - The summands are valid
+///    data_i  - Summands, summand i in bits [i*DATA_WIDTH +: DATA_WIDTH]
+///    data_o  - Sum, valid together with valid_o
+///    valid_o - en_i delayed by STAGES cycles
+///
 
 module adder_tree #(
     parameter integer NUM_INPUTS    = 4,  // Number of input values

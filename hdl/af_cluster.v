@@ -1,28 +1,29 @@
 // This file is part of the OpenEye project.
 // © Fachhochschule Dortmund – University of Applied Sciences and Arts (until 2025), Universität Duisburg-Essen (since 2025).
 // SPDX-License-Identifier: SHL-2.1
+// For more details, see the LICENSE file in the root directory of this project.
 
 `timescale 1ns / 1ps
 
 /// Module: af_cluster
 ///
-/// Overview:
-/// A small activation-function helper block that can either pass data through
-/// unchanged or apply a ReLU operation to it. The module stores the processed
-/// value in a one-dimensional register array and emits the delayed value on the
-/// following clock edge.
+/// Activation-function stub: a delay line of DEPTH stages per lane, with an optional ReLU on the
+/// input. Not instantiated in the current design (only test/af_cluster/af_cluster_tb.v).
+/// Known fault: data_i is unsigned, so the comparison with 0 is never true and the ReLU passes
+/// negative values unchanged.
 ///
 /// Parameters:
-///   WIDTH - Bit width of each data element.
-///   DEPTH - Number of entries in the internal one-dimensional delay array.
-///   VECTOR_SIZE - Number of parallel input/output elements.
+///    WIDTH       - Width of a value
+///    DEPTH       - Delay in cycles
+///    VECTOR_SIZE - Number of lanes
 ///
 /// Ports:
-///   clk_i      - Rising-edge clock input.
-///   rst_ni     - Active-low reset input.
-///   relu_en_i  - When 1, apply ReLU element-wise; when 0, pass data through.
-///   data_i     - Vector of input data words.
-///   data_o     - Vector of output data words delayed by the internal pipeline.
+///    clk_i     - Clock
+///    rst_ni    - Asynchronous reset, active low
+///    relu_en_i - 1: ReLU (see the fault above), 0: pass the values through
+///    data_i    - Values of all lanes, lane k in bits [k*WIDTH +: WIDTH]
+///    data_o    - data_i delayed by DEPTH cycles
+///
 
 module af_cluster #(
     parameter integer WIDTH = 8,

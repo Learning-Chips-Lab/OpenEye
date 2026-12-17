@@ -90,7 +90,13 @@ timescale 1ns / 1ps
         test_file = os.path.join(cur_dir, "..", "..", "hdl", "adder.v")
         with open(test_file, "r") as f:
             text = f.read()
-            self.parse_and_compare_adder_doc(text)
+        # The real file has its own wording: check that every parameter and port is documented.
+        doc = parse_documentation(text)
+        assert doc.module_name == "adder"
+        assert doc.description
+        assert set(doc.parameters) == {"DATA_WIDTH_SUM", "RESET_VALUE"}
+        assert set(doc.ports) == {"clk_i", "rst_ni", "adder_en_i", "summand_1_i", "summand_2_i", "sum_o"}
+        assert all(doc.parameters.values()) and all(doc.ports.values())
 
     def parse_and_compare_module_name_from_doc(self, module_file):
         """This simple test parses the module name from the docstring of the

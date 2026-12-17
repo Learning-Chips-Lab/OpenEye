@@ -7,53 +7,62 @@
 
 /// Module: router_configurator
 ///
-/// Overview:
-/// Holds the routing vectors (iact / wght / psum) sent to OpenEye_Parallel.
-/// They are loaded once per layer; only the psum_choose pattern is derived here.
+/// Router modes (iact, wght, psum) and the psum_choose pattern for OpenEye_Parallel.
 ///
-/// Local registers:
-///   psum_choose_i_reg                - per-cluster source-select for psum routing;
-///                                      forwarded to OpenEye_Parallel's psum_choose_i.
+/// GET_ROUTER_CONFIG: loads the modes of the layer from the DMA stream (iact, then wght, then psum
+/// words; a DMA word carries only whole modes). The iact modes arrive row-major and are stored
+/// column-major; the wght and psum modes are stored in the order of the stream (the psum vector is
+/// row-major, like its users OpenEye_Parallel and psum_pipeline). A kernel with more columns than
+/// PE rows spans a package of several cluster rows: the iacts enter at its first row and are passed
+/// down, the psums leave at its first row.
 ///
-/// Key behaviour:
-///   GET_ROUTER_CONFIG: loads the router modes of the layer from the DMA stream.
-///     They do not change while the layer is computed. A kernel with more columns
-///     than PE rows spans several cluster rows: the iacts enter at the first of
-///     them and are passed down, the psums are accumulated upwards and leave at
-///     the first row.
-///   compute_reg: shifts the psum_choose pattern in; the last cluster row of every
-///     group of needed_y_cls_reg rows takes its psums from the router.
-///   reset_cycle: clears iact routing and the psum_choose pattern.
+/// The wght modes stay constant during a layer. The iact and psum modes change only with rotation:
+/// - iact_rotation_i: iact_turn_i is the row of every package that sends the iacts (modes 11, 49, 51
+///   besides 9, 25, 17; turn 0 gives the modes of the layer);
+/// - psum_rotation_i: psum_turn_i is the row that takes the biases and stores the results (modes 1,
+///   2, 3, 5, 6, 7; turn 0 gives the modes of the layer). Built only with PSUM_ROTATION != 0 and
+///   CLUSTER_ROWS > 1.
+///
+/// compute_reg_i: shifts the psum_choose pattern in row by row; the last cluster row of every group of
+/// needed_y_cls_reg_i rows takes its psums from the router (FC layers: only the last cluster row).
+/// reset_cycle_i clears the iact modes and the psum_choose pattern.
 ///
 /// Parameters:
-///   CLUSTER_COLUMNS        - Number of cluster columns
-///   CLUSTER_ROWS           - Number of cluster rows
-///   NUM_GLB_IACT           - Number of activation global buffers
-///   NUM_GLB_WGHT           - Number of weight global buffers
-///   NUM_GLB_PSUM           - Number of partial-sum global buffers
-///   CLUSTERS               - Total number of clusters
-///   DMA_BITWIDTH           - DMA data width
-///   ROUTER_MODES_IACT      - Router mode count for activation traffic
-///   ROUTER_MODES_WGHT      - Router mode count for weight traffic
-///   ROUTER_MODES_PSUM      - Router mode count for partial-sum traffic
-///   FSM_CEIL_IACT_RTR_CCLS - Ceil of iact router config cycles
-///   FSM_CEIL_WGHT_RTR_CCLS - Ceil of wght router config cycles
+///    CLUSTER_COLUMNS        - Number of cluster columns
+///    CLUSTER_ROWS           - Number of cluster rows
+///    NUM_GLB_IACT           - Iact GLBs per cluster
+///    NUM_GLB_WGHT           - Weight GLBs per cluster
+///    NUM_GLB_PSUM           - Psum GLBs per cluster
+///    CLUSTERS               - CLUSTER_COLUMNS * CLUSTER_ROWS
+///    DMA_BITWIDTH           - Width of a DMA word
+///    ROUTER_MODES_IACT      - Bits of an iact router mode
+///    ROUTER_MODES_WGHT      - Bits of a weight router mode
+///    ROUTER_MODES_PSUM      - Bits of a psum router mode
+///    FSM_STATE_WIDTH        - Width of the state of the main FSM
+///    CYCLE_WIDTH            - Width of fsm_cycle_i
+///    FSM_CEIL_IACT_RTR_CCLS - DMA words with iact modes
+///    FSM_CEIL_WGHT_RTR_CCLS - DMA words with wght modes
+///    PSUM_ROTATION          - 1: build the psum rotation (only with more than one cluster row)
 ///
 /// Ports:
-///   clk_i                          - System clock input
-///   rst_n                          - Active-low reset input
-///   compute_reg_i                  - One-cycle pulse triggering a computation batch
-///   fully_connected_layer_i        - When 1: layer is a fully-connected (FC) layer
-///   needed_y_cls_reg_i             - Number of active cluster rows for this layer
-///   fsm_current_state_i            - Current state of the main FSM
-///   enable_dma_i_reg_i             - Registered DMA input valid flag
-///   fsm_cycle_i                    - General-purpose per-state cycle counter
-///   data_dma_i_reg_i               - Registered DMA input data word
-///   reset_cycle_i                  - Pulse that resets all iteration counters to 0
-///   router_mode_iact_o             - Iact router configuration output
-///   router_mode_wght_o             - Weight router configuration output
-///   router_mode_psum_o             - Psum router configuration output
-///   psum_choose_i_reg_o            - Psum routing source-select output
+///    clk_i                   - Clock
+///    rst_n                   - Asynchronous reset, active low
+///    compute_reg_i           - Pulse at the start of a computation
+///    fully_connected_layer_i - 1: the layer is a fully connected layer
+///    needed_y_cls_reg_i      - Cluster rows of a package
+///    fsm_current_state_i     - State of the main FSM
+///    enable_dma_i_reg_i      - data_dma_i_reg_i is valid
+///    fsm_cycle_i             - Cycle counter of the main FSM
+///    data_dma_i_reg_i        - DMA word
+///    reset_cycle_i           - Clears the iact modes and the psum_choose pattern
+///    iact_rotation_i         - 1: the rows of a package take turns in sending the iacts
+///    iact_turn_i             - Row of a package that sends the iacts
+///    psum_rotation_i         - 1: the rows of a package take turns in storing the results
+///    psum_turn_i             - Row of a package that stores the results
+///    router_mode_iact_o      - Iact router modes
+///    router_mode_wght_o      - Weight router modes
+///    router_mode_psum_o      - Psum router modes
+///    psum_choose_i_reg_o     - Psum GLBs that take their psums from the router
 ///
 module router_configurator #(
     parameter CLUSTER_COLUMNS = 2,
@@ -108,11 +117,7 @@ module router_configurator #(
   // Loop variables
   integer cc, cr, g;
 
-  // Replication counts for the psum_choose patterns below. A concatenation
-  // repeat of zero is illegal, and CLUSTER_ROWS/2 or /4 goes to zero on small
-  // arrays, so clamp to 1. Those branches cannot be selected on such an array
-  // anyway - needed_y_cls_reg_i can never exceed CLUSTER_ROWS - but every
-  // branch still has to elaborate.
+  // Bits of one cluster row in the psum_choose pattern
   localparam PSUM_CHOOSE_ROW_BITS = CLUSTER_COLUMNS * NUM_GLB_PSUM;
 
   // Bit position of the current DMA word in the modes of each data path, counted on with every word
@@ -252,15 +257,9 @@ module router_configurator #(
     end else begin
       if (compute_reg_i) begin
         if (fully_connected_layer_i) begin
-          // Row-major: OpenEye_Parallel indexes this vector as
-          // cr*CLUSTER_COLUMNS*NUM_GLB_PSUM + cc*NUM_GLB_PSUM + g (983fc95),
-          // so select the LAST cluster row across every column. That row ends
-          // the accumulation chain (router mode 3) and is where the psum data
-          // actually enters the PEs; the rows above only forward it downward,
-          // and their ext_mem ready follows the bottom neighbour's ready.
-          // The previous CLUSTER_COLUMNS-replicated form picked the same last
-          // row but laid the bits out column-major, so with a row-major index
-          // it deselected half the array and pinned its accept-ready to 0.
+          // Row-major like its index in OpenEye_Parallel: select the last cluster row in every
+          // column. It ends the accumulation chain (router mode 3); the rows above only pass the
+          // psums down.
           psum_choose_i_reg_o <= {{PSUM_CHOOSE_ROW_BITS{1'b1}}, {((CLUSTER_ROWS - 1) * PSUM_CHOOSE_ROW_BITS){1'b0}}};
         end else begin
           if (CLUSTERS!= 1) begin
@@ -321,6 +320,8 @@ module router_configurator #(
                     for (g = 0; g < NUM_GLB_PSUM; g = g + 1) begin
                       if((((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM) >= psum_mode_pos_ext)
                         &(((cc*CLUSTER_ROWS*NUM_GLB_PSUM+cr*NUM_GLB_PSUM+g)*ROUTER_MODES_PSUM) < psum_mode_pos_ext + PSUM_WORD_BITS))begin
+                        // Same index on both sides: the loops only enumerate the entries, the stream order
+                        // (row-major) is kept.
                         router_mode_psum_loaded[cc * CLUSTER_ROWS * NUM_GLB_PSUM * ROUTER_MODES_PSUM +
                                             cr * NUM_GLB_PSUM * ROUTER_MODES_PSUM +
                                             g * ROUTER_MODES_PSUM +:ROUTER_MODES_PSUM] <=

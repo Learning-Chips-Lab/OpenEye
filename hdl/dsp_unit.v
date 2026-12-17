@@ -1,7 +1,37 @@
+// This file is part of the OpenEye project.
+// © Fachhochschule Dortmund – University of Applied Sciences and Arts (until 2025), Universität Duisburg-Essen (since 2025).
+// SPDX-License-Identifier: SHL-2.1
+// For more details, see the LICENSE file in the root directory of this project.
 
 `timescale 1ns / 1ps
 
-(* use_dsp = "yes" *) // Force usage of DSP-Ressources
+/// Module: dsp_unit
+///
+/// Multiply-add stage of a PE for DSP blocks (used by PE.v with USE_DSP=1). It registers
+/// a_in * b_in, then registers c_in + product (adder_sel_i = 0) or c_in + d_in (adder_sel_i = 1).
+/// A product therefore reaches p_out two cycles after a_in/b_in. A disabled stage loads 0.
+/// The reset is synchronous like the registers of a DSP block.
+///
+/// Parameters:
+///    DATA_WIDTH_FAC1 - Width of a_in
+///    DATA_WIDTH_FAC2 - Width of b_in
+///    DATA_WIDTH_ADDI - Width of c_in, d_in and p_out
+///    DATA_WIDTH_PROD - Width of the product register, DATA_WIDTH_FAC1 + DATA_WIDTH_FAC2
+///
+/// Ports:
+///    clk_i       - Clock
+///    rst_ni      - Synchronous reset, active low
+///    multi_en_i  - 1: register a_in * b_in, 0: register 0
+///    adder_en_i  - 1: register the sum, 0: register 0
+///    adder_sel_i - 0: c_in + product, 1: c_in + d_in
+///    a_in        - First factor (signed)
+///    b_in        - Second factor (signed)
+///    c_in        - First summand (signed)
+///    d_in        - Second summand for adder_sel_i = 1 (signed)
+///    p_out       - Registered sum
+///
+
+(* use_dsp = "yes" *)
 module dsp_unit #(
     parameter DATA_WIDTH_FAC1 = 1,
     parameter DATA_WIDTH_FAC2 = 1,

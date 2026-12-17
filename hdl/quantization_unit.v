@@ -5,28 +5,32 @@
 
 `timescale 1ns / 1ps
 
-// -----------------------------------------------------------------------
-// quantization_unit_pipelined
-//
-// Pipelined version of quantization_unit. Computes:
-//
-//   quantized_value = clamp((quant_mant * (psum_data + quant_offset)) >>> shift)
-//
-// over 3 clock cycles instead of one big combinational path:
-//
-//   Stage 1 (S1): register inputs, compute (psum_data + quant_offset)
-//   Stage 2 (S2): register sum, compute multiplication with quant_mant
-//   Stage 3 (S3): register product, arithmetic right-shift, clamp to OUT_WIDTH -> output
-//
-// en_i = 0 freezes all stages.
-//
-// Splitting add / multiply / shift into separate stages shortens the
-// critical path (helpful once TRANS_WORDS instances run in parallel)
-// at the cost of a fixed 3-cycle latency and a valid_out handshake.
-//
-// Intermediate widths are widened by one bit for the add stage and by
-// MANT_WIDTH bits for the multiply stage to avoid overflow.
-// -----------------------------------------------------------------------
+/// Module: quantization_unit
+///
+/// Requantizes a psum to OUT_WIDTH bits (used in psum_pipeline.v, TRANS_WORDS instances):
+///   quantized_value = clamp((quant_mant * (psum_data + quant_offset)) >>> current_shift)
+/// in three register stages: 1. sum, 2. product, 3. arithmetic shift and saturation to the
+/// signed OUT_WIDTH range. A result appears three enabled cycles after its inputs; en_i = 0
+/// holds all stages. There is no valid output, the caller counts the cycles. The sum is one bit
+/// wider than its operands and the product MANT_WIDTH bits wider, so neither overflows.
+///
+/// Parameters:
+///    PSUM_WIDTH   - Width of psum_data
+///    MANT_WIDTH   - Width of quant_mant
+///    OFFSET_WIDTH - Width of quant_offset
+///    SHIFT_WIDTH  - Width of current_shift
+///    OUT_WIDTH    - Width of quantized_value
+///
+/// Ports:
+///    clk_i           - Clock
+///    rst_n           - Asynchronous reset, active low
+///    en_i            - 1: advance the pipeline, 0: hold all stages
+///    quant_mant      - Factor of the filter (signed)
+///    psum_data       - Psum (signed)
+///    quant_offset    - Offset of the filter, added before the multiplication (signed)
+///    current_shift   - Arithmetic right shift after the multiplication
+///    quantized_value - Saturated result, three enabled cycles after the inputs
+///
 module quantization_unit #(
     parameter PSUM_WIDTH   = 32,   // width of one PSUM word (psum_buffer_data_r slice)
     parameter MANT_WIDTH   = 8,    // width of quant_mant
@@ -43,7 +47,7 @@ module quantization_unit #(
     input  wire signed [OFFSET_WIDTH-1:0] quant_offset,    // quantization offset (per filter)
     input  wire        [SHIFT_WIDTH-1:0]  current_shift,   // arithmetic right-shift amount
 
-    output reg  signed [OUT_WIDTH-1:0]    quantized_value // quantized result, valid when valid_out = 1
+    output reg  signed [OUT_WIDTH-1:0]    quantized_value // saturated result, three enabled cycles after the inputs
 );
 
     // Internal widths sized to avoid overflow in the intermediate steps.

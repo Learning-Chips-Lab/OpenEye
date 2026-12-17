@@ -7,63 +7,21 @@
 
 /// Module: RST_SYNC
 ///
-/// The Reset Synchronizer (RST_SYNC) is a critical module in the OpenEye architecture
-/// that ensures reliable reset signal propagation across clock domains. It prevents
-/// metastability issues by properly synchronizing asynchronous reset signals to the
-/// target clock domain.
+/// Reset synchronizer: rst_no goes low together with rst_ni (asynchronously) and goes high two
+/// clock cycles after rst_ni, synchronous to clk_i. Used in OpenEye_FPGA, OpenEye_Parallel,
+/// OpenEye_Cluster and PE_cluster, all with the default NumStages = 2.
 ///
-/// Key Features:
-/// - Metastability Prevention:
-///   * Multi-stage synchronization chain
-///   * Configurable number of synchronizer stages
-///   * Clean reset signal generation
-///
-/// - Implementation Flexibility:
-///   * Synthesizable RTL description
-///   * Technology mapping support
-///   * Optional transparent mode
-///
-/// - Design Considerations:
-///   * Active-low reset signals
-///   * Asynchronous assertion
-///   * Synchronous deassertion
-///
-/// Architectural Role:
-/// The RST_SYNC module provides:
-/// 1. Safe clock domain crossing for reset signals
-/// 2. Consistent reset timing across the system
-/// 3. Reliable system initialization
-/// 4. Protection against reset glitches
-///
-/// Implementation Notes:
-/// - Use this module for all reset synchronization needs
-/// - Avoid direct reset synchronization elsewhere
-/// - Module may be mapped to dedicated hardware cells
-/// - Transparent mode available via OPENEYE_RST_SYNC_TRANSPARENT
+/// rst_no is always taken from the second stage: NumStages > 2 only adds unused flip-flops and
+/// NumStages < 2 does not elaborate (test/cocotb_rst_sync marks this as a known fault).
+/// With the define OPENEYE_RST_SYNC_TRANSPARENT, rst_no is rst_ni.
 ///
 /// Parameters:
-///    NumStages         - Synchronizer Configuration
-///                        Number of synchronizer flip-flop stages
-///                        Default: 2 stages (recommended minimum)
-///                        Larger values increase reliability but add latency
-///   
+///    NumStages - Number of synchronizer flip-flops; only 2 works as intended
+///
 /// Ports:
-/// Clock Interface:
-///    clk_i            - System Clock Input
-///                       Target clock domain
-///                       Positive edge triggered
-///                       Synchronizer reference clock
-///
-/// Reset Interface:
-///    rst_ni           - Asynchronous Reset Input (active low)
-///                       External reset signal
-///                       Can be asynchronous to clk_i
-///                       Immediate assertion
-///
-///    rst_no           - Synchronized Reset Output (active low)
-///                       Clean, synchronized reset
-///                       Synchronous to clk_i
-///                       Safe for use in target domain
+///    clk_i  - Clock of the reset domain
+///    rst_ni - Asynchronous reset input, active low
+///    rst_no - Synchronized reset output, active low
 ///
 
 module RST_SYNC #(

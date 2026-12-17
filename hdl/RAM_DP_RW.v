@@ -7,31 +7,31 @@
 
 /// Module: RAM_DP_RW
 ///
-/// (R)andom(A)ccess(M)emory_(D)ual(P)ort_(R)ead(W)rite is a wrapper module to provide a unified
-/// interface for a dual port RAM that hides the underlying implementation details.
-/// It represents a true dual port RAM with two (one clock, two ports, each with both read and write capability).
-/// If there is no SRAM implementation of such a memory, it will get mapped to standard cells.
+/// Memory with two read ports and two write ports (A and B) on one clock. Wrapper that hides the
+/// implementation; the only one is RAM_DP_RW_generic. A read port shows the word one cycle after
+/// its read enable (two with Pipelined = 1) and keeps it until its next read. See
+/// RAM_DP_RW_generic for collisions. No reset: the content is undefined until it is written.
 ///
 /// Parameters:
-///    AddrWidth             - Amount of storageable data words in clog2
-///    DataWidth             - Length of data words
-///    Pipelined             - Enable pipelining
-///    Implementation         - Select the implementation of the RAM
+///    AddrWidth      - Address width, 2^AddrWidth words
+///    DataWidth      - Width of a word
+///    Pipelined      - 1: one more output register
+///    Implementation - Not used, there is only the generic implementation
 ///
 /// Ports:
-///    clk_i             - Clock input
-///    re_a_i            - Read enable port A
-///    re_b_i            - Read enable port B
-///    we_a_i            - Write enable port A
-///    we_b_i            - Write enable port B
-///    addr_r_a_i        - Address port for `data_a_o`
-///    addr_r_b_i        - Address port for `data_b_o`
-///    addr_w_a_i        - Address port for `data_a_i`
-///    addr_w_b_i        - Address port for `data_b_i`
-///    data_a_i          - Data port in A
-///    data_b_i          - Data port in B
-///    data_a_o          - Data port out A
-///    data_b_o          - Data port out B
+///    clk_i      - Clock
+///    re_a_i         - Read enable of port A
+///    re_b_i         - Read enable of port B
+///    we_a_i         - Write enable of port A
+///    we_b_i         - Write enable of port B
+///    addr_r_a_i - Read address of port A
+///    addr_r_b_i - Read address of port B
+///    addr_w_a_i - Write address of port A
+///    addr_w_b_i - Write address of port B
+///    data_a_i   - Write data of port A
+///    data_b_i   - Write data of port B
+///    data_a_o   - Read data of port A
+///    data_b_o   - Read data of port B
 ///
 
 module RAM_DP_RW #(

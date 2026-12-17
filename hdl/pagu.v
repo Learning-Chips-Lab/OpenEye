@@ -5,17 +5,29 @@
 
 `timescale 1ns / 1ps
 
-// -----------------------------------------------------------------------
-// pagu
-//
-// Programmable address generation unit: LEVELS nested loops, level 0 is the
-// innermost one. Level l runs limit_i[l] + 1 times and adds inc_i[l] to the
-// address it had at its last step. All levels below start from there again.
-//
-// Unused levels have limit 0. open_eye/layer_parameters.py removes them and
-// puts the used ones into the lowest levels, so only their number matters.
-// After the last step of the whole nest the address is 0 again.
-// -----------------------------------------------------------------------
+/// Module: pagu
+///
+/// Programmable address generation unit: LEVELS nested loops, level 0 is the innermost one.
+/// Level l runs limit_i[l] + 1 times and adds inc_i[l] to the address it had at its last step;
+/// all levels below start from there again. After the last step of the whole nest the address
+/// is 0 again. Unused levels have limit 0: open_eye/layer_parameters.py removes them and puts the
+/// used ones into the lowest levels, so only their number matters.
+///
+/// Parameters:
+///    LEVELS      - Number of nested loops
+///    LIMIT_WIDTH - Width of a limit
+///    ADDR_WIDTH  - Width of the address and of an increment
+///
+/// Ports:
+///    clk_i   - Clock
+///    rst_ni  - Asynchronous reset, active low
+///    clear_i - Back to the start, has priority over step_i
+///    step_i  - Go to the next address
+///    limit_i - Runs of every level minus 1, level l in bits [l*LIMIT_WIDTH +: LIMIT_WIDTH]
+///    inc_i   - Increment of every level, level l in bits [l*ADDR_WIDTH +: ADDR_WIDTH]
+///    addr_o  - Current address
+///    next_o  - Address after the next step
+///
 module pagu #(
     parameter LEVELS      = 5,
     parameter LIMIT_WIDTH = 16,

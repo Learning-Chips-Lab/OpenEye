@@ -7,94 +7,41 @@
 
 /// Module: GLB_cluster
 ///
-/// Global Buffer Cluster for the OpenEye neural network accelerator.
-/// Manages hierarchical memory organization for input activations,
-/// weights, and partial sums with configurable routing capabilities.
-///
-/// Description:
-///   This module implements a sophisticated memory hierarchy combining
-///   multiple single-port RAM blocks with routing logic. It handles three
-///   types of data (input activations, weights, partial sums) with
-///   separate buffer spaces and access patterns optimized for neural
-///   network computation.
-///
-/// Memory Organization:
-///   - Input Activation GLBs:
-///     * Configurable number of banks
-///     * Single-port RAM implementation
-///     * Supports both read and write modes
-///
-///   - Weight Handling:
-///     * Direct weight forwarding
-///     * No local storage (weights pushed to PEs)
-///     * Configurable data width
-///
-///   - Partial Sum GLBs:
-///     * Multiple bank organization
-///     * Bidirectional data flow
-///     * Accumulation support
-///
-/// Operation Modes:
-///   1. Serial Mode (SERIAL=1):
-///      - Direct path between external and router interfaces
-///      - Simplified control logic
-///      - Reduced hardware complexity
-///
-///   2. Parallel Mode (SERIAL=0):
-///      - Independent bank operation
-///      - Concurrent access support
-///      - Enhanced throughput
+/// Global buffers of a cluster between the cluster ports (ext_mem_*) and the routers
+/// (router_cluster_*).
+/// - SERIAL = 1 (the configuration of OpenEye_FPGA): no memories. Iacts, weights and psums are
+///   passed through; the buffers are in OpenEye_FPGA (iact_stream_constructor, psum buffers).
+/// - SERIAL = 0: NUM_GLB_IACT iact RAMs and NUM_GLB_PSUM psum RAMs (RAM_SP with output register).
+///   data_write_enable_iact_i / data_write_enable_i select between writing from the cluster port
+///   and reading to the routers; the read enables are delayed by two cycles like the RAM data.
+///   Psums from the routers are written at ext_mem_psum_addr_i.
+/// Weights are always passed through (no weight memory).
 ///
 /// Parameters:
-///   Configuration:
-///     SERIAL                 - Operation mode selection (0: parallel, 1: serial)
-///     PARALLEL_MACS         - Number of parallel MAC operations
+///    SERIAL              - 1: pass-through, 0: memories (see above)
+///    DATA_IACT_BITWIDTH  - Width of an iact port
+///    DATA_WGHT_BITWIDTH  - Width of a weight port
+///    DATA_PSUM_BITWIDTH  - Width of a psum port
+///    TRANS_BITWIDTH_IACT - Width of an iact RAM word
+///    NUM_GLB_IACT        - Number of iact ports
+///    NUM_GLB_WGHT        - Number of weight ports
+///    NUM_GLB_PSUM        - Number of psum ports
+///    IACT_MEM_ADDR_WORDS - Words of an iact RAM
+///    PSUM_MEM_ADDR_WORDS - Words of a psum RAM
+///    IACT_MEM_ADDR_BITS  - Address width of an iact RAM
+///    PSUM_MEM_ADDR_BITS  - Address width of a psum RAM
 ///
-///   Data Widths:
-///     DATA_IACT_BITWIDTH    - Input activation data width
-///     DATA_WGHT_BITWIDTH    - Weight data width
-///     DATA_PSUM_BITWIDTH    - Partial sum data width
-///     TRANS_BITWIDTH_*      - Transfer widths for each data type
-///
-///   Memory Organization:
-///     NUM_GLB_IACT          - Input activation buffer count
-///     NUM_GLB_WGHT          - PE rows (weight routing)
-///     NUM_GLB_PSUM          - Partial sum buffer count
-///     *_MEM_ADDR_WORDS      - Memory depth configurations
-///     *_MEM_ADDR_BITS       - Address width parameters
-///
-/// Interfaces:
-///   Clock and Control:
-///     clk_i                    - System clock
-///     rst_ni                   - Asynchronous reset (active low)
-///     data_write_enable_*_i    - Memory access mode control
-///
-///   External Memory Interface:
-///     Input Activations:
-///       ext_mem_iact_*         - IACT data, address, control signals
-///     Weights:
-///       ext_mem_wght_*         - Weight data and control signals
-///     Partial Sums:
-///       ext_mem_psum_*         - PSUM data, address, control signals
-///
-///   Router Cluster Interface:
-///     Input Activations:
-///       router_cluster_iact_*  - IACT routing signals
-///     Weights:
-///       router_cluster_wght_*  - Weight routing signals
-///     Partial Sums:
-///       router_cluster_psum_*  - PSUM routing signals (bidirectional)
-///
-/// Implementation Notes:
-///   - Uses RAM_SP modules for memory implementation
-///   - Implements handshaking protocol for all interfaces
-///   - Supports configurable data widths and memory depths
-///   - Features pipeline registers for timing optimization
-///   - Handles asynchronous reset conditions
-///   - Manages multiple clock domain interactions
-///   - Provides flexible routing configurations
-///   - Implements efficient bank arbitration
-///   - Supports multiple access patterns
+/// Ports:
+///    clk_i                    - Clock
+///    rst_ni                   - Asynchronous reset, active low
+///    data_write_enable_iact_i - SERIAL = 0: 1 writes the iact RAMs, 0 reads them
+///    data_write_enable_i      - SERIAL = 0: 1 writes the psum RAMs from the cluster port, 0 reads them
+///    ext_mem_iact_*           - Iacts from the cluster port (data, address, enable, ready)
+///    ext_mem_wght_*           - Weights from the cluster port
+///    ext_mem_psum_*           - Psums from and to the cluster port
+///    router_cluster_iact_*    - Iacts to the iact routers
+///    router_cluster_wght_*    - Weights to the weight routers
+///    router_cluster_psum_*    - Psums to the psum routers (read) and from them (write)
 ///
 
 module GLB_cluster #(

@@ -7,72 +7,28 @@
 
 /// Module: router_wght
 ///
-/// The Weight Router (router_wght) is a specialized routing module in the OpenEye architecture
-/// designed for efficient distribution of neural network weights. It implements a streamlined
-/// 2-port routing topology optimized for weight data flow from the Weight GLB to PE clusters,
-/// with support for horizontal weight sharing across clusters.
-///
-/// Key Features:
-/// - Two-Port Architecture:
-///   * Port 0: Primary interface for Weight GLB connection and PE cluster
-///   * Port 1: Horizontal routing interface for weight sharing
-///
-/// - Efficient Weight Distribution:
-///   * Direct GLB to PE Cluster routing
-///   * Horizontal weight broadcasting support
-///   * Configurable data paths for weight reuse
-///
-/// - Handshake-based Flow Control:
-///   * Ready/Enable synchronization protocol
-///   * Matches GLB and PE cluster interfaces
-///   * Prevents weight data overflow
-///
-/// Architectural Role:
-/// The router enables efficient weight distribution by:
-/// 1. Providing direct paths from Weight GLB to PE clusters
-/// 2. Supporting horizontal weight sharing for parameter efficiency
-/// 3. Implementing synchronized weight data transfer
-/// 4. Enabling flexible weight distribution patterns
+/// Weight router of a cluster, one per weight GLB. Port 0 is the weight GLB (source) and the PE
+/// cluster (destination), port 1 the neighbouring cluster of the same cluster row.
+///   Mode 0: GLB -> PEs and GLB -> port 1. The GLB waits until both are ready.
+///   Mode 1: port 1 -> PEs. Nothing is sent on to port 1, so the weights travel one hop.
 ///
 /// Parameters:
-///    DATA_WIDTH          - Weight Data Path Width
-///                         Defines the precision of weight values
-///                         Typically 8-bit for standard neural networks
-///                         Configurable for different quantization schemes
-///   
+///    DATA_WIDTH - Width of the weight data
+///
 /// Ports:
-/// Configuration Interface:
-///    router_mode_i      - Router Mode Control
-///                         1: Accept data from horizontal router (weight sharing)
-///                         0: Accept data from Weight GLB
-///
-/// GLB/Primary Interface (Port 0):
-///    ready_src_port_0   - Primary Source Ready Signal
-///                         Flow control for Weight GLB interface
-///    data_src_port_0    - Primary Source Data Bus [DATA_WIDTH-1:0]
-///                         Weight data from GLB
-///    enable_src_port_0  - Primary Source Valid Signal
-///                         Indicates valid weight data from GLB
-///    ready_dst_port_0   - Primary Destination Ready
-///                         Flow control to PE cluster
-///    data_dst_port_0    - Primary Destination Data [DATA_WIDTH-1:0]
-///                         Weight data to PE cluster
-///    enable_dst_port_0  - Primary Destination Valid
-///                         Marks valid weight data to PE cluster
-///
-/// Horizontal Interface (Port 1):
-///    ready_src_port_1   - Horizontal Source Ready Signal
-///                         Flow control from adjacent router
-///    data_src_port_1    - Horizontal Source Data [DATA_WIDTH-1:0]
-///                         Weight data from adjacent router
-///    enable_src_port_1  - Horizontal Source Valid Signal
-///                         Valid data from adjacent router
-///    ready_dst_port_1   - Horizontal Destination Ready
-///                         Flow control to adjacent router
-///    data_dst_port_1    - Horizontal Destination Data [DATA_WIDTH-1:0]
-///                         Weight data to adjacent router
-///    enable_dst_port_1  - Horizontal Destination Valid
-///                         Valid data to adjacent router
+///    router_mode_i     - 0: weights from the GLB, 1: weights from port 1
+///    ready_src_port_0  - Ready to the weight GLB
+///    data_src_port_0   - Data from the weight GLB
+///    enable_src_port_0 - Enable from the weight GLB
+///    ready_src_port_1  - Ready to the neighbouring cluster
+///    data_src_port_1   - Data from the neighbouring cluster
+///    enable_src_port_1 - Enable from the neighbouring cluster
+///    ready_dst_port_0  - Ready of the PE cluster
+///    data_dst_port_0   - Data to the PE cluster
+///    enable_dst_port_0 - Enable to the PE cluster
+///    ready_dst_port_1  - Ready of the neighbouring cluster
+///    data_dst_port_1   - Data to the neighbouring cluster
+///    enable_dst_port_1 - Enable to the neighbouring cluster
 ///
 
 module router_wght #(

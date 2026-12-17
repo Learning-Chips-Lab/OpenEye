@@ -7,144 +7,52 @@
 
 /// Module: router_iact
 ///
-/// The Input Activation Router (router_iact) is a key component in the OpenEye neural network 
-/// accelerator's data distribution network. It implements a configurable routing fabric that 
-/// manages the movement of input activation data between clusters, global buffers (GLBs), and 
-/// processing elements (PEs).
+/// Iact router of a cluster, one per iact GLB. Port 0 is the iact GLB (source) and the PE cluster
+/// (destination); port 1 is the cluster row above (top), port 2 the cluster beside it (side),
+/// port 3 the cluster row below (bottom).
 ///
-/// Architecture Overview:
-/// - Routing Topology:
-///   * 5-Port Router Design:
-///     - Center Port (C): Connects to PE cluster or GLB
-///     - North Port (N): Links to upper cluster
-///     - East/West Port (E/W): Links to adjacent cluster
-///     - South Port (S): Links to lower cluster
-///
-/// - Communication Protocol:
-///   * Handshake-based Flow Control:
-///     - Ready/Enable signaling
-///     - Back-pressure support
-///     - Deadlock prevention
-///
-/// - Routing Configuration:
-///   * Source Selection:
-///     - GLB input (Center)
-///     - North cluster
-///     - East/West cluster
-///     - South cluster
-///
-///   * Destination Control:
-///     - PE cluster routing
-///     - Inter-cluster forwarding
-///     - Multi-cast capability
-///
-/// Key Features:
-/// - Flexible Data Movement:
-///   * One-to-Many Distribution
-///   * Configurable Paths
-///   * Priority-based Routing
-///   * Flow Control Support
-///
-/// - Network Integration:
-///   * Cluster-level Connectivity
-///   * GLB Data Distribution
-///   * PE Array Interface
-///   * Mesh Network Support
-///
-/// Performance Features:
-/// - Low-latency Routing
-/// - Configurable Bandwidth
-/// - Back-pressure Handling
-/// - Deadlock Avoidance
+/// router_mode_i[5:4] selects the source (0 GLB, 1 top, 2 side, 3 bottom), router_mode_i[3:0] the
+/// destinations (bit 0 PEs, 1 top, 2 side, 3 bottom). The source waits until all selected
+/// destinations are ready. Only these routes exist: GLB -> all, top -> PEs and bottom,
+/// side -> PEs and top, bottom -> PEs and top. That is intended: no route sends data back to the
+/// port it came from, and top/bottom cannot reach the side, so the iacts cannot run in a loop
+/// between clusters. On a missing route nothing is transferred: the destination gets no enable, or
+/// the source never sees ready (side -> bottom and bottom -> side; side -> bottom carries data only
+/// with LEFT_CLUSTER). Modes in use: 9, 25, 17, with iact rotation also 11, 49, 51 (FPGA
+/// documentation 3.4).
 ///
 /// Parameters:
-/// Configuration:
-///    LEFT_CLUSTER        - Network Position Parameter
-///                         0: Right side cluster position
-///                         1: Left side cluster position
-///                         Affects East/West routing logic
+///    LEFT_CLUSTER      - 1: the data path side -> bottom exists
+///    DATA_WIDTH        - Width of the iact data
+///    ROUTER_MODE_WIDTH - Width of router_mode_i (6)
 ///
-///    DATA_WIDTH         - Data Path Configuration
-///                         Specifies width of all data ports
-///                         Determines activation data precision
-///   
 /// Ports:
-/// Control Interface:
-///    router_mode_i [5:0] - Router Configuration Control
-///                         [5:4] Source Port Selection:
-///                           00: GLB/Center input
-///                           01: North cluster input
-///                           10: East/West cluster input
-///                           11: South cluster input
-///                         [3:0] Destination Enable:
-///                           Bit 0: Enable Center/PE routing
-///                           Bit 1: Enable North routing
-///                           Bit 2: Enable East/West routing
-///                           Bit 3: Enable South routing
+///    router_mode_i     - Source and destinations, see above
+///    ready_src_port_0  - Ready to the iact GLB
+///    data_src_port_0   - Data from the iact GLB
+///    enable_src_port_0 - Enable from the iact GLB
+///    ready_src_port_1  - Ready to the cluster above
+///    data_src_port_1   - Data from the cluster above
+///    enable_src_port_1 - Enable from the cluster above
+///    ready_src_port_2  - Ready to the cluster beside
+///    data_src_port_2   - Data from the cluster beside
+///    enable_src_port_2 - Enable from the cluster beside
+///    ready_src_port_3  - Ready to the cluster below
+///    data_src_port_3   - Data from the cluster below
+///    enable_src_port_3 - Enable from the cluster below
+///    ready_dst_port_0  - Ready of the PE cluster
+///    data_dst_port_0   - Data to the PE cluster
+///    enable_dst_port_0 - Enable to the PE cluster
+///    ready_dst_port_1  - Ready of the cluster above
+///    data_dst_port_1   - Data to the cluster above
+///    enable_dst_port_1 - Enable to the cluster above
+///    ready_dst_port_2  - Ready of the cluster beside
+///    data_dst_port_2   - Data to the cluster beside
+///    enable_dst_port_2 - Enable to the cluster beside
+///    ready_dst_port_3  - Ready of the cluster below
+///    data_dst_port_3   - Data to the cluster below
+///    enable_dst_port_3 - Enable to the cluster below
 ///
-/// Center (Port 0) Interface:
-///    ready_src_port_0   - GLB/PE Ready Input (active high)
-///                         Indicates source can accept back-pressure
-///    data_src_port_0    - GLB/PE Data Input [DATA_WIDTH-1:0]
-///                         Carries activation data from GLB
-///    enable_src_port_0  - GLB/PE Valid Input (active high)
-///                         Indicates valid data from GLB
-///
-/// North (Port 1) Interface:
-///    ready_src_port_1   - North Ready Input
-///                         Flow control from north cluster
-///    data_src_port_1    - North Data Input [DATA_WIDTH-1:0]
-///                         Data from north cluster
-///    enable_src_port_1  - North Valid Input
-///                         Valid signal from north cluster
-///
-/// East/West (Port 2) Interface:
-///    ready_src_port_2   - East/West Ready Input
-///                         Flow control from adjacent cluster
-///    data_src_port_2    - East/West Data Input [DATA_WIDTH-1:0]
-///                         Data from adjacent cluster
-///    enable_src_port_2  - East/West Valid Input
-///                         Valid signal from adjacent cluster
-///
-/// South (Port 3) Interface:
-///    ready_src_port_3   - South Ready Input
-///                         Flow control from south cluster
-///    data_src_port_3    - South Data Input [DATA_WIDTH-1:0]
-///                         Data from south cluster
-///    enable_src_port_3  - South Valid Input
-///                         Valid signal from south cluster
-///
-/// PE Cluster Output Interface:
-///    ready_dst_port_0   - PE Ready Input
-///                         Flow control from PE cluster
-///    data_dst_port_0    - PE Data Output [DATA_WIDTH-1:0]
-///                         Data to PE cluster
-///    enable_dst_port_0  - PE Valid Output
-///                         Valid signal to PE cluster
-///
-/// North Output Interface:
-///    ready_dst_port_1   - North Ready Input
-///                         Flow control from north output
-///    data_dst_port_1    - North Data Output [DATA_WIDTH-1:0]
-///                         Data to north cluster
-///    enable_dst_port_1  - North Valid Output
-///                         Valid signal to north cluster
-///
-/// East/West Output Interface:
-///    ready_dst_port_2   - East/West Ready Input
-///                         Flow control from adjacent output
-///    data_dst_port_2    - East/West Data Output [DATA_WIDTH-1:0]
-///                         Data to adjacent cluster
-///    enable_dst_port_2  - East/West Valid Output
-///                         Valid signal to adjacent cluster
-///
-/// South Output Interface:
-///    ready_dst_port_3   - South Ready Input
-///                         Flow control from south output
-///    data_dst_port_3    - South Data Output [DATA_WIDTH-1:0]
-///                         Data to south cluster
-///    enable_dst_port_3  - South Valid Output
-///                         Valid signal to south cluster
 
 module router_iact #(
     parameter         LEFT_CLUSTER = 0,

@@ -5,25 +5,41 @@
 
 `timescale 1ns / 1ps
 
-// -----------------------------------------------------------------------
-// pooling_unit
-//
-// 2x2 max pooling with stride 2 on the quantized results of a layer, between
-// the activation packer and the activation buffer / DMA output.
-//
-// Input and output have the layout of the activation buffer: filter pair, y, x,
-// filter within the pair, without gaps. One word holds two pixels (PIXEL_WIDTH:
-// two filters each), so a row with an odd size_x_i ends in the middle of a word
-// and the next one starts there.
-//
-//   Stage 1: maximum of two neighbouring pixels of a row
-//   Stage 2: maximum with the same position of the row above (line buffer),
-//            two results are joined to one output word
-//
-// The last row/column of an odd size is dropped (padding "valid"): a result needs both rows.
-// flush_i = 1 (no more input) sends a single remaining result, filled with zeros.
-// en_i = 0 freezes all stages.
-// -----------------------------------------------------------------------
+/// Module: pooling_unit
+///
+/// 2x2 max pooling with stride 2 on the quantized results of a layer, between the activation
+/// packer and the activation buffer / DMA output.
+///
+/// Input and output have the layout of the activation buffer: filter pair, y, x, filter within the
+/// pair, without gaps. One word holds two pixels (PIXEL_WIDTH: two filters each), so a row with an
+/// odd size_x_i ends in the middle of a word and the next one starts there.
+///   Stage 1: maximum of two neighbouring pixels of a row
+///   Stage 2: maximum with the same position of the row above (line buffer); two results are
+///            joined to one output word
+/// The last row/column of an odd size is dropped (padding "valid"): a result needs both rows.
+/// flush_i = 1 (no more input) sends a single remaining result, filled with zeros.
+/// en_i = 0 holds all stages.
+///
+/// Parameters:
+///    DATA_WIDTH   - Width of one value
+///    LINE_ADDR    - Address width of the line buffer, size_x_i <= 2 << LINE_ADDR
+///    SIZE_X_WIDTH - Width of size_x_i
+///    SIZE_Y_WIDTH - Width of size_y_i
+///
+/// Ports:
+///    clk_i    - Clock
+///    rst_n    - Asynchronous reset, active low
+///    clear_i  - New layer or tile
+///    en_i     - 0: hold all stages
+///    size_x_i - Width before pooling
+///    size_y_i - Height before pooling
+///    valid_i  - data_i is valid
+///    data_i   - Two pixels of two filters each
+///    flush_i  - No more input: send a remaining single result
+///    valid_o  - data_o is valid
+///    data_o   - Two pooled pixels of two filters each
+///    busy_o   - Results are still on their way
+///
 module pooling_unit #(
     parameter DATA_WIDTH = 8,   // width of one value
     parameter LINE_ADDR  = 8,    // address width of the line buffer, size_x_i <= 2 << LINE_ADDR

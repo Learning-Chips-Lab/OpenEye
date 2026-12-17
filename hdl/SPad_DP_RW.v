@@ -6,105 +6,31 @@
 `timescale 1ns / 1ps
 
 /// Module: SPad_DP_RW
-/// 
-/// The Dual-Port Read/Write Scratchpad (SPad_DP_RW) implements a sophisticated dual-port
-/// memory architecture in OpenEye that supports simultaneous read and write operations
-/// on both ports. This true dual-port design enables maximum flexibility in data access
-/// patterns while maintaining high throughput.
 ///
-/// Key Features:
-/// - True Dual-Port Architecture:
-///   * Two independent read/write ports (A and B)
-///   * Simultaneous read/write on both ports
-///   * Independent address spaces per operation
-///
-/// - Flexible Access Patterns:
-///   * Read-while-write support
-///   * Write-while-write capability
-///   * Read-while-read operations
-///
-/// - Implementation Abstraction:
-///   * Standard cell based design
-///   * Reset-free interface
-///   * Configurable parameters
-///
-/// - Access Constraints:
-///   * Address Collision Prevention:
-///     When multiple ports are active, their respective
-///     addresses must be different to ensure data integrity
-///
-/// Architectural Role:
-/// The SPad_DP_RW serves as:
-/// 1. High-performance local buffer
-/// 2. Multi-threaded data cache
-/// 3. Parallel processing memory
-/// 4. Flexible data exchange buffer
+/// Scratchpad of a PE with two read ports and two write ports (A and B): a RAM_DP_RW without
+/// output register. A read port shows the word one cycle after its read enable and keeps it
+/// until its next read. Reading an address that is written in the same cycle is a collision
+/// (X and an error in simulation, see RAM_DP_RW_generic). Two writes to the same address are not
+/// checked; port B wins. No reset.
 ///
 /// Parameters:
-///    DATA_WIDTH        - Storage Configuration
-///                        Width of each data word
-///                        Determines data granularity
+///    DATA_WIDTH - Width of a word
+///    ADDR_WIDTH - Address width, 2^ADDR_WIDTH words
 ///
-///    ADDR_WIDTH       - Memory Organization
-///                        Address space size (log2)
-///                        Total capacity: 2^ADDR_WIDTH words
-///
-///    Implementation   - Hardware Strategy
-///                        0: Default standard cell implementation
-///                        Other values for specialized implementations
-///                        Enables technology-specific optimizations
-///   
 /// Ports:
-/// Clock Interface:
-///    clk_i           - System Clock Input
-///                      Positive edge triggered
-///                      Synchronizes all port operations
-///
-/// Port A Interface:
-///    re_a_i         - Port A Read Enable (active high)
-///                     1: Enable read from addr_r_a_i
-///                     0: Disable read operation
-///
-///    we_a_i         - Port A Write Enable (active high)
-///                     1: Enable write to addr_w_a_i
-///                     0: Disable write operation
-///
-///    addr_r_a_i     - Port A Read Address [ADDR_WIDTH-1:0]
-///                     Target address for read operations
-///                     Must not conflict with other active addresses
-///
-///    addr_w_a_i     - Port A Write Address [ADDR_WIDTH-1:0]
-///                     Target address for write operations
-///                     Must not conflict with other active addresses
-///
-///    data_a_i       - Port A Write Data [DATA_WIDTH-1:0]
-///                     Data to be written when we_a_i is high
-///
-///    data_a_o       - Port A Read Data [DATA_WIDTH-1:0]
-///                     Data output when re_a_i is high
-///
-/// Port B Interface:
-///    re_b_i         - Port B Read Enable (active high)
-///                     1: Enable read from addr_r_b_i
-///                     0: Disable read operation
-///
-///    we_b_i         - Port B Write Enable (active high)
-///                     1: Enable write to addr_w_b_i
-///                     0: Disable write operation
-///
-///    addr_r_b_i     - Port B Read Address [ADDR_WIDTH-1:0]
-///                     Target address for read operations
-///                     Must not conflict with other active addresses
-///
-///    addr_w_b_i     - Port B Write Address [ADDR_WIDTH-1:0]
-///                     Target address for write operations
-///                     Must not conflict with other active addresses
-///
-///    data_b_i       - Port B Write Data [DATA_WIDTH-1:0]
-///                     Data to be written when we_b_i is high
-///
-///    data_b_o       - Port B Read Data [DATA_WIDTH-1:0]
-///                     Data output when re_b_i is high
+///    clk_i      - Clock
+///    re_a_i     - Read enable of port A
+///    re_b_i     - Read enable of port B
+///    we_a_i     - Write enable of port A
+///    we_b_i     - Write enable of port B
+///    addr_r_a_i - Read address of port A
+///    addr_r_b_i - Read address of port B
+///    addr_w_a_i - Write address of port A
+///    addr_w_b_i - Write address of port B
+///    data_a_i   - Write data of port A
+///    data_b_i   - Write data of port B
+///    data_a_o   - Read data of port A
+///    data_b_o   - Read data of port B
 ///
 
 module SPad_DP_RW #(
@@ -113,11 +39,8 @@ module SPad_DP_RW #(
 ) (
     input wire clk_i,
 
-    /*
-   * the DPRW spad is implemented in standard cells which makes
-   * it resettable in theory.
-   * To keep the interface opaque, we still don't allow it
-   */
+    // No reset port, although standard cells could be reset: the interface stays the same as
+    // that of an SRAM.
     //input                           rst_ni,
 
     input wire re_a_i,

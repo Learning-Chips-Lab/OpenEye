@@ -7,97 +7,24 @@
 
 /// Module: multiplier
 ///
-/// The Multiplier module implements a configurable arithmetic multiplier in the OpenEye
-/// architecture that supports both integer and fixed-point operations. This versatile
-/// module enables efficient computation of products with selectable precision and
-/// number representation formats.
-///
-/// Key Features:
-/// - Dual Operation Modes:
-///   * Integer multiplication
-///   * Fixed-point multiplication
-///
-/// - Configurable Precision:
-///   * Independent factor widths
-///   * Adjustable product width
-///   * Dynamic fraction bits
-///
-/// - Synchronous Operation:
-///   * Clock-synchronized computation
-///   * Reset capability
-///   * Enable control
-///
-/// - Data Handling:
-///   * Signed arithmetic
-///   * Overflow protection
-///   * Zero output when disabled
-///
-/// Operational Modes:
-/// 1. Integer Mode (DATATYPE = 0):
-///    - Direct multiplication
-///    - Full precision product
-///    - No fraction handling
-///
-/// 2. Fixed-Point Mode (DATATYPE = 1):
-///    - Fraction-aware multiplication
-///    - Dynamic point positioning
-///    - Automatic scaling
+/// Registered signed multiplier of a PE: product = factor_1 * factor_2 one cycle later, 0 while
+/// multiplier_en_i is low. The product is cut to DATA_WIDTH_PROD bits, there is no saturation.
+/// DATATYPE selects between two generate branches that are identical: there is no fixed-point mode.
 ///
 /// Parameters:
-///    DATATYPE         - Operation Mode Selection
-///                      0: Integer arithmetic
-///                      1: Fixed-point arithmetic
+///    DATATYPE        - 0: integer; 1: reserved for fixed point, currently the same as 0
+///    DATA_WIDTH_FAC1 - Width of factor_1
+///    DATA_WIDTH_FAC2 - Width of factor_2
+///    DATA_WIDTH_PROD - Width of product
 ///
-///    DATA_WIDTH_FAC1  - First Factor Width
-///                      Bitwidth of first operand
-///                      Determines input precision
-///
-///    DATA_WIDTH_FAC2  - Second Factor Width
-///                      Bitwidth of second operand
-///                      May differ from first factor
-///
-///    DATA_WIDTH_PROD  - Product Width
-///                      Bitwidth of result
-///                      Must accommodate full range
-///
-///    Q_BITWIDTH       - Fraction Control Width
-///                      Bits for fraction position
-///                      log2 of max product width
-///   
 /// Ports:
-/// Clock and Reset:
-///    clk_i           - System Clock Input
-///                      Positive edge triggered
-///                      Synchronizes operations
+///    clk_i           - Clock
+///    rst_ni          - Asynchronous reset, active low
+///    multiplier_en_i - 1: register the product, 0: register 0
+///    factor_1        - First factor (signed)
+///    factor_2        - Second factor (signed)
+///    product         - Registered product
 ///
-///    rst_ni          - Asynchronous Reset Input (active low)
-///                      Clears product register
-///                      Initializes state
-///
-/// Control Interface:
-///    multiplier_en_i - Operation Enable Input
-///                      1: Enable multiplication
-///                      0: Force zero output
-///
-///    fraction_bit_i  - Fraction Control [Q_BITWIDTH-1:0]
-///                      Specifies decimal point position
-///                      0: Integer operation
-///                      >0: Fixed-point scaling
-///
-/// Data Interface:
-///    factor_1        - First Operand [DATA_WIDTH_FAC1-1:0]
-///                      Signed multiplicand
-///                      First input factor
-///
-///    factor_2        - Second Operand [DATA_WIDTH_FAC2-1:0]
-///                      Signed multiplier
-///                      Second input factor
-///
-///    product         - Result Output [DATA_WIDTH_PROD-1:0]
-///                      Signed product
-///                      Scaled in fixed-point mode
-///
-
 
 module multiplier #(
     parameter DATATYPE        = 0,
