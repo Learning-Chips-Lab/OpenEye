@@ -1,5 +1,72 @@
 # OpenEye test status handover
 
+The section "Current state (2026-12-17)" is the latest status. Sections 1 to 7
+are the snapshot of 2026-09-19 and are kept for reference; for FPGA convolution
+they are out of date.
+
+## Current state (2026-12-17)
+
+Measured on Linux (Icarus Verilog, cocotb 2.0.1) at HEAD 816dae2, with a locally
+modified `test/cocotb_fpga/Makefile`. Everything in this section is OBSERVED
+unless tagged otherwise.
+
+### Changes since the previous status
+
+- 3076e61: psum rotation. The cluster rows of a kernel package take turns in
+  storing the results, so more output rows fit into the psum buffers. RTL
+  parameter `PSUM_ROTATION` (default 1, forced to 0 with one cluster row).
+- 816dae2: tiles along the output rows also with strides (3x3 and 5x5 with
+  stride 2, 11x11 with stride 4).
+
+### FPGA system tests (`test/cocotb_fpga`)
+
+Regression of 2219 configurations, one `make run` each, with `LOGGER_LEVEL=20`
+and `OPENEYE_BIAS_STEP=1000`: **2077 pass, 142 fail**. The run list is a local
+script and not part of the repository. The previous state passed 2075 of them;
+no configuration fails that passed before.
+
+| Failure class | Runs | Notes |
+|---|---|---|
+| Configuration rejected with a `ValueError` | 84 | Intended: buffers too small for one filter set or one output row, pooling with `MAX_POOLING=0`, disabled registers (`dw_mode`, `stride_x`), the concat limit of 8-byte words, nets with branches but `BRANCHES=1` |
+| `LAYER=Depthwise` | 16 | `IndexError` in `_apply_debug_dram_overrides` (`execution_plan.py`): the model is empty. ASSUMED: this layer name builds no model, `LAYER=Depthwise_Convolution` is the working one. No hardware result |
+| Kernels 3x5 and 5x3 | 16 | Wrong PE operands or partial sums (known open fault) |
+| One filter with one input channel | 12 | Wrong PE partial sums, 3x3 and 5x5 (known open fault) |
+| Chained convs with 10 filters | 8 | The unused channels of the last channel group hold X in the next layer (known open fault) |
+| Three cluster rows with 3x3 (20x8, 24x24) | 2 | Wrong PE operands (known open fault) |
+| Depthwise 3x3, 8 channels, 2x2 clusters | 2 | Final results differ (known open fault of multi-cluster depthwise) |
+| Sparse, 48 filters on 2x2 | 1 | Wrong PE partial sums (known open fault) |
+| 12 filters with 5x5 on 2x4 | 1 | Wrong PE operands (known open fault) |
+
+### Pytest suites
+
+| Suite | Result |
+|---|---|
+| `pytest -n 27 test/cocotb_fpga/test_stride_tiles.py` | 27 passed. 3x3 and 5x5 with stride 2, 11x11 with stride 4; one and two cluster columns, four cluster rows, valid padding, quantized output, weight parts, small psum buffer, following layer on the chip, pooling. Every case checks that the layer is split |
+| Small modules: `pytest -n 8 test/cocotb_{adder,adder_tree,multiplier,dsp_unit,mux,delay_cluster,quantization_unit,rst_sync,router_iact,router_wght,router_psum,router_configurator,memories,pagu,pooling_unit,dma_storage}` | 153 passed, 2 xfailed (RST_SYNC ignores `NumStages > 2`, xfail strict) |
+| `test/cocotb_router_configurator` alone | 15 passed, including `PSUM_ROTATION=0` and its wrong-reference case |
+
+### Static checks
+
+- Verilator lint (`-Wall`) in 19 configurations: no new warnings compared with
+  the previous state.
+- Yosys (`read_verilog`, `proc; opt_clean; check -assert`, with and without
+  `-sv`) for `OpenEye_FPGA` and `OpenEye_Parallel`: 48 of 48 without errors.
+- GateMate A1 configuration (1x1): the same number of flip-flops as before the
+  psum rotation; the other cell counts differ by 0.8 %, which is within the
+  variation of the mapping.
+
+### Not run for this state
+
+- `test_conv5x5.py`, `test_conv11x11.py` and `test_alexnet.py` were not
+  re-run after the two commits. Many of their configurations are in the
+  regression above.
+- The GEMM tests (`test_gemm_layer.py`) are left out by agreement.
+- `cocotb_PE`, `cocotb_PE_cluster`, `cocotb_data_pipeline`,
+  `cocotb_iact_stream_constructor`. FROM NOTES: the last fails in 160 of 168
+  cases, also before these changes.
+
+## Snapshot of 2026-09-19
+
 Follow-up: section 7 records the convolution debugging milestone and supersedes
 the original snapshot for the configurations explicitly retested there.
 
