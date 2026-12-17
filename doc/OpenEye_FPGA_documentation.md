@@ -967,6 +967,16 @@ With the register `psum_rotation` (n a power of two, `layer_parameters._set_psum
 - The bias stream holds `rows × iact_x_line_repetitions / n` steps. The PAGU reads the rows of a package one after the other (loop with cluster increment `CLUSTER_COLUMNS`), the 32-bit read-out sends all cluster rows of an address and the host takes row k of step s (`rtl_stream_checkers.unrotated_psum_words`).
 - Only if the number of steps is a multiple of n, not for depthwise, dense and GEMM layers, not with tiles along the output rows, and only if the psum PAGU has a level for the extra loop (`PAGU_LEVELS_PSUM`), else the layer runs without it. `PSUM_ROTATION=0` (environment and RTL parameter) leaves the hardware out. `open_eye_parameters.py` sets it to 0 with one cluster row, and the register is only sent with `PSUM_ROTATION=1` and `CLUSTER_ROWS > 1`.
 
+#### Open limitations (to be addressed later, 2026-12-17)
+
+In these cases the layer runs without rotation, i.e. only the psum buffer of the first row of a package is used. No run fails because of them; the layer may need more tiles or not fit at all.
+
+1. **Number of steps not a multiple of n.** The turn counts 0 … n-1 and the PAGU reads a rectangular loop "rows of the package × step groups" (`layer_parameters.py`, extra PAGU loop); a partial last group would be read as a full one. Example: 5x5 on 2 rows, output 7 rows high, one x block → 7 steps.
+2. **Tiles along the output rows.** A layer that would still need row tiles with rotation gets none (`_split_into_tiles` sets the rotation back to 1). This is a simplification, not a hardware limit: tiles for a following layer on the chip keep the results in untiled order with `psum_addr_start/skip`, which does not match the interleaving over the rows yet. The split along filter sets already uses the rotation.
+3. **No free psum PAGU level.** The rotation needs one extra loop; with more loops of limit > 0 than `PAGU_LEVELS_PSUM` (default 5) it is switched off (`_without_psum_rotation`). Typical case: 2x4 clusters with 5x5 and several packages per row (6 loops). `PAGU_LEVELS_PSUM=6` would allow it there (one more counter with adder in `pagu.v`); not tested.
+4. **Packages whose row count is not a power of two** (e.g. 7x7 on 3 rows). `router_configurator.v` finds the row within the package as `ROW & (n-1)`.
+5. **Depthwise, dense and GEMM layers.** Their psum storage and read-out follow their own plans; rotation is not implemented for them (they usually have `used_Y_cluster = 1` anyway).
+
 ---
 
 ## 11. Waveform / Simulation Facilities
