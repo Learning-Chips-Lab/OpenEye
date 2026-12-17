@@ -1153,13 +1153,6 @@ class LayerParameters:
         self.iact_buffer_words_per_write = (
             self.iact_repetitions_per_write * y_size * self.stored_channel_groups()
         )
-        if self.tile is not None:
-            # A tile may have no padding rows; the sweep in CONVERT_IACT covers exactly these rows.
-            self.iact_buffer_words_per_write = (
-                self.iact_repetitions_per_write
-                * (self.iact_size_y + 2 * self.padding_y - self.strideY + 1)
-                * self.stored_channel_groups()
-            )
         if is_depthwise:
             self.iact_buffer_words_per_write *= params.NUM_GLB_IACT
 
@@ -1223,12 +1216,12 @@ class LayerParameters:
         """
         first_row, rows = self.tile
         padding = self.padding_y
-        overlap = self.kernel_size[1] - 1
+        input_rows = (rows - 1) * self.strideY + self.kernel_size[1]  # input rows of the tile, padding included
         if first_row == 0:
-            self.iact_size_y = min(self.iact_size_y, rows + overlap - padding)
+            self.iact_size_y = min(self.iact_size_y, input_rows - padding)
         else:
-            self.tile_first_iact_row = first_row - padding
-            self.iact_size_y = rows + overlap
+            self.tile_first_iact_row = first_row * self.strideY - padding
+            self.iact_size_y = input_rows
             self.padding_y = 0
         self.psum_size_y = rows
         self.input_shape = (*self.input_shape[:2], self.iact_size_y, self.input_shape[3])
@@ -1268,19 +1261,22 @@ class LayerParameters:
             # The previous layer writes the whole input into the buffer. Tiles need them from the host.
             self.needs_host_input = True
             return None
-        if self.strideY != 1 or self.kernel_size[1] % 2 == 0:
-            raise ValueError(f"{needs}; tiling supports only stride 1 and odd kernels.")
-        overlap = self.kernel_size[1] - 1  # input rows a tile shares with the next one
-        first_overlap = overlap - self.padding_y
-        if first_capacity <= first_overlap or capacity <= overlap:
-            raise ValueError(f"{needs}; a tile needs at least {overlap + 1} rows. Increase BUFFER_WIDTH_IACT.")
+        if self.kernel_size[1] % 2 == 0:
+            raise ValueError(f"{needs}; tiling supports only odd kernels.")
+        # A tile with r output rows needs (r - 1) * stride + kernel input rows; the first one has padding_y of
+        # them from the hardware. Consecutive tiles share kernel - stride input rows.
+        kernel, stride = self.kernel_size[1], self.strideY
+        first_tile_rows = (first_capacity + self.padding_y - kernel) // stride + 1
+        tile_rows = (capacity - kernel) // stride + 1
+        if first_tile_rows <= 0 or tile_rows <= 0:
+            raise ValueError(f"{needs}; a tile needs at least {kernel} rows. Increase BUFFER_WIDTH_IACT.")
 
         shapes = []
         row = 0
         step = 2 if to_host and self.max_pooling else 1
         total_rows = self.psum_size_y // step * step
         while row < total_rows:
-            rows = min(capacity - overlap if row else first_capacity - first_overlap, total_rows - row)
+            rows = min(tile_rows if row else first_tile_rows, total_rows - row)
             rows = min(rows, max_rows or rows) // step * step
             if rows == 0:
                 raise ValueError(f"{needs}; with pooling a tile needs at least two output rows.")
