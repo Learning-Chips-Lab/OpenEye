@@ -134,6 +134,20 @@ def test_disabled_registers(monkeypatch):
             generator.pack_registers({name: value}, REGMAP_DIR)
 
 
+def test_value_too_large(monkeypatch):
+    """A value that does not fit into its register raises an error instead of being cut."""
+    from open_eye import generator
+
+    set_configuration(monkeypatch, FEATURES_ON | {"SIZE_X_WIDTH": "9"}, 64)
+    words = generator.pack_registers({"iact_size_x": 511, "iact_read_inc": [-1]}, REGMAP_DIR)
+    values = generator.unpack_registers(words, REGMAP_DIR)
+    assert values["iact_size_x"] == 511
+    assert values["iact_read_inc"][0] > 0  # negative increments wrap around in the RTL
+    for too_large in ({"iact_size_x": 512}, {"psum_pagu_limit": [1, 1 << 16]}):
+        with pytest.raises(ValueError, match="has only"):
+            generator.pack_registers(too_large, REGMAP_DIR)
+
+
 def test_registers_with_several_values(monkeypatch):
     """The number of values follows the configuration; missing values are 0, too many raise an error."""
     from open_eye import generator

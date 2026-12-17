@@ -61,9 +61,9 @@ registers:
   - {name: psum_pagu_limit, width: int(LIMIT_SIZE_PSUM), count: int(PAGU_LEVELS_PSUM)}
   - {name: psum_pagu_inc, width: "int(BUFFER_WIDTH_PSUM) + max(ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS))), 1)", count: int(PAGU_LEVELS_PSUM)}
   - {name: concat_limit, width: int(BUFFER_WIDTH_IACT) + ceil(log2(int(IACT_RAM_CELLS))), enable: int(BRANCHES) > 1}
-  - {name: psum_addr_start, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: psum_addr_skip, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: quantize_output, width: 1}
+  - {name: psum_addr_start, width: int(BUFFER_WIDTH_PSUM), enable: int(TILING_ENABLED)}
+  - {name: psum_addr_skip, width: int(BUFFER_WIDTH_PSUM), enable: int(TILING_ENABLED)}
+  - {name: quantize_output, width: 1, enable: int(QUANTIZED_OUTPUT_ENABLED)}
   - {name: quant_filter_cycles, width: int(LIMIT_SIZE_PSUM)}
   - {name: iact_last_x, width: int(SIZE_X_WIDTH) + 1}
   - {name: iact_last_y, width: int(SIZE_Y_WIDTH) + 1}

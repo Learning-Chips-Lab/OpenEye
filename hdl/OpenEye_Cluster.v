@@ -129,7 +129,8 @@ module OpenEye_Cluster #(
     parameter ROUTER_MODES_IACT   = 6,
     parameter ROUTER_MODES_PSUM   = 3,
     parameter CONFIG_WORD_WIDTH   = 12,  // Config stream to the PEs
-    parameter PSUM_DELAY_WIDTH    = 6
+    parameter PSUM_DELAY_WIDTH    = 6,
+    parameter PSUM_DELAY_STAGES   = 22   // Delay of the psums behind the PEs, at least 1
 ) (
     input                                  clk_i,
     input                                  rst_ni,
@@ -448,7 +449,8 @@ module OpenEye_Cluster #(
     for (r = 0; r < NUM_GLB_PSUM; r = r + 1) begin : delay_cluster_gen
       delay_cluster #(
           .DATA_BITWIDTH(TRANS_BITWIDTH_PSUM),
-          .DELAY_WIDTH  (PSUM_DELAY_WIDTH)
+          .DELAY_WIDTH  (PSUM_DELAY_WIDTH),
+          .NUM_STAGES   (PSUM_DELAY_STAGES)
       ) delay_cluster (
           .clk_i (clk_i),
           .rst_ni(rst_n),

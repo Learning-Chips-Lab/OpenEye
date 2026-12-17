@@ -35,7 +35,7 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             - "Concat_Pool": two branches, pooling behind the concatenation, another Conv2D
             - "MaxPooling": Conv2D, 2x2 max pooling, Dense
             - "AveragePooling": as "MaxPooling" with 4x4 average pooling (not supported by the hardware yet)
-            - "MNIST", "MLP", "VGG-16", "SqueezeNet", "AlexNet": complete networks. VGG_INPUT_SIZE, VGG_ALPHA,
+            - "MNIST", "MLP", "VGG-16", "SqueezeNet", "AlexNet": complete networks. MNIST_ALPHA, VGG_INPUT_SIZE, VGG_ALPHA,
               MLP_UNITS, SQUEEZENET_INPUT_SIZE, SQUEEZENET_ALPHA, ALEXNET_INPUT_SIZE and ALEXNET_ALPHA
               scale them down for short simulations
         filters (int): Number of output filters/channels for convolution layers
@@ -233,10 +233,13 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             #model.add(tf.keras.layers.Dense(units=outputsize, use_bias = True))
             model.add(tf.keras.layers.Dense(input_shape=(1,1,inputsize_x), units=outputsize, use_bias = True))
         case "MNIST":
+            # MNIST_ALPHA scales the filters of the conv layers, but not the classes.
+            alpha = float(os.environ.get("MNIST_ALPHA") or 1.0)
+            conv_filters = max(4, 4 * round(16 * alpha / 4))  # chained conv layers need a multiple of 4 channels
             x_axis = 28
             y_axis = 28
             channels = 1
-            filters = 16
+            filters = conv_filters
             pool_x_axis = 2
             pool_y_axis = 2
             
@@ -245,13 +248,13 @@ def create_net(layer_mode, filters, kernelsize_x, kernelsize_y, inputsize_x, inp
             channels = filters
             x_axis   = math.ceil(x_axis/pool_x_axis)
             y_axis   = math.ceil(y_axis/pool_y_axis)
-            filters  = 16
+            filters  = conv_filters
             model.add(tf.keras.layers.Conv2D(filters, (3, 3), padding="same", input_shape=(x_axis, y_axis, channels), strides = strides))
             model.add(tf.keras.layers.MaxPooling2D(pool_size = (pool_x_axis, pool_y_axis), strides=(pool_x_axis,pool_y_axis), padding="valid"))
             channels = filters
             x_axis   = math.ceil(x_axis/pool_x_axis)
             y_axis   = math.ceil(y_axis/pool_y_axis)
-            filters  = 16
+            filters  = conv_filters
             model.add(tf.keras.layers.Conv2D(filters, (3, 3), padding="same", input_shape=(x_axis, y_axis, channels), strides = strides))
             model.add(tf.keras.layers.Flatten())
             output_size  = 10

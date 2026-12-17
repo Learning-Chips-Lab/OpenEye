@@ -140,6 +140,7 @@ def create_vh_file(openeye_parameter: object, filename: str = 'parameters.vh',
             txt_file.write(f"parameter TRANS_IACT_WIDTH = {openeye_parameter.TRANS_IACT_WIDTH},\n")
             txt_file.write(f"parameter TRANS_WGHT_WIDTH = {openeye_parameter.TRANS_WGHT_WIDTH},\n")
             txt_file.write(f"parameter TRANS_PSUM_WIDTH = {openeye_parameter.TRANS_PSUM_WIDTH},\n")
+            txt_file.write(f"parameter PSUM_DELAY_STAGES = {openeye_parameter.PSUM_DELAY_STAGES},\n")
             txt_file.write(f"parameter IACT_ADDR_PER_PE = {openeye_parameter.Iacts_Addr_per_PE},\n")
             txt_file.write(f"parameter PSUM_PER_PE = {openeye_parameter.Psums_per_PE},\n")
     else:

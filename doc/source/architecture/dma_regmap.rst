@@ -181,6 +181,8 @@ If the expression is 0 for the hardware configuration, the register takes no bit
 
 ``pack_registers`` raises a ``ValueError`` if a layer needs a disabled register, i.e. if its value is neither 0 nor ``off_value``. ``off_value`` is the value the hardware uses without the register (stride 1 in the example above).
 
+``pack_registers`` also raises a ``ValueError`` if a value does not fit into its register. The message names the width expression, so the parameter to increase is visible. Negative increments are allowed, they wrap around in the hardware.
+
 Registers with Several Values
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

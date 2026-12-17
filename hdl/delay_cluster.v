@@ -31,7 +31,8 @@
 ///
 /// Parameters:
 ///   DATA_BITWIDTH - Width of the data path (default: 20)
-///                  Affects total storage width: 8*DATA_BITWIDTH for maximum delay
+///   NUM_STAGES    - Delay of data and enable in cycles, at least 1. Every stage costs DATA_BITWIDTH + 1
+///                   registers.
 ///
 /// Ports:
 ///   Clock and Reset:
@@ -64,7 +65,8 @@
 
 module delay_cluster #(
     parameter integer DATA_BITWIDTH = 20,
-    parameter integer DELAY_WIDTH   = 6
+    parameter integer DELAY_WIDTH   = 6,
+    parameter integer NUM_STAGES    = 22
 ) (
     input                       clk_i,
     input                       rst_ni,
@@ -78,9 +80,6 @@ module delay_cluster #(
     output reg                     ready_o,
     input [DELAY_WIDTH-1:0]                    delay_psum_glb_i
 );
-
-  // Delay stages (8 stages for 0-8 cycles)
-  localparam integer NUM_STAGES = 22;
 
   // Delay registers for data, enable, and ready signals
   reg [NUM_STAGES*DATA_BITWIDTH-1:0] data_regs;
@@ -150,7 +149,7 @@ module delay_cluster #(
     end
     The ready delay needs a chain like enable_regs for this.
     */
-    idx       = 21;
+    idx       = NUM_STAGES - 1;
     data_o    = data_regs[idx*DATA_BITWIDTH +: DATA_BITWIDTH];
     enable_o  = enable_regs[idx];
     ready_o   = ready_reg;

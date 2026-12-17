@@ -151,6 +151,7 @@ module OpenEye_Parallel #(
     parameter  CYCLE_WIDTH         = 32,
     parameter  KERNEL_WIDTH        = 4,   // At most CONFIG_FIELD_WIDTH-2
     parameter  PSUM_DELAY_WIDTH    = $clog2(PSUM_PER_PE+1),
+    parameter  PSUM_DELAY_STAGES   = 22,  // Delay of the psums behind the PEs, at least 1
     localparam IACT_MEM_ADDR_BITS  = $clog2(IACT_MEM_ADDR_WORDS),
     localparam PSUM_MEM_ADDR_BITS  = $clog2(PSUM_MEM_ADDR_WORDS),
     localparam PES                 = PE_COLUMNS * PE_ROWS,
@@ -604,6 +605,7 @@ module OpenEye_Parallel #(
             .ROUTER_MODES_PSUM(ROUTER_MODES_PSUM),
             .CONFIG_WORD_WIDTH(CONFIG_WORD_WIDTH),
             .PSUM_DELAY_WIDTH (PSUM_DELAY_WIDTH),
+            .PSUM_DELAY_STAGES(PSUM_DELAY_STAGES),
 
             .LEFT_CLUSTER  (clusters_x == 0),
             .TOP_CLUSTER   (clusters_y == 0)

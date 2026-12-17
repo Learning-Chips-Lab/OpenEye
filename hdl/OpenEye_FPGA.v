@@ -77,6 +77,7 @@
 ///   CLUSTERS              - Total number of clusters
 ///   IACT_ADDR_PER_PE      - Activation address words per PE
 ///   PSUM_PER_PE           - Partial-sum words per PE
+///   PSUM_DELAY_STAGES     - Cycles the partial sums are delayed on their way to the psum buffer
 ///   WGHT_PER_PE           - Weight words per PE
 ///   IACT_MEM_ADDR_WORDS   - Number of activation memory words
 ///   PSUM_MEM_ADDR_WORDS  - Number of partial-sum memory words
@@ -145,6 +146,7 @@ module OpenEye_FPGA #(
       parameter TRANS_IACT_WIDTH = 24,
       parameter TRANS_WGHT_WIDTH = 24,
       parameter TRANS_PSUM_WIDTH = 24,
+      parameter PSUM_DELAY_STAGES = 22,  // Delay of the psums between PEs and psum buffer, at least 1
       parameter IACT_ADDR_PER_PE = 9,
       parameter PSUM_PER_PE = 32,
   `else
@@ -2510,7 +2512,8 @@ end
         .DEPTHWISE_ENABLED(DEPTHWISE_ENABLED),
 
         .KERNEL_WIDTH     (KERNEL_WIDTH),
-        .PSUM_DELAY_WIDTH (FILTERS_WIDTH)
+        .PSUM_DELAY_WIDTH (FILTERS_WIDTH),
+        .PSUM_DELAY_STAGES(PSUM_DELAY_STAGES)
 
     ) OpenEye_Parallel (
         //Clock and Reset Ports

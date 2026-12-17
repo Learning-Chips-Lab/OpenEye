@@ -310,3 +310,7 @@ CLAUDE.md
 AGENTS.md
 notes.md
 plans/*
+
+# Yosys / nextpnr output
+yosys/build/
+yosys/runs/

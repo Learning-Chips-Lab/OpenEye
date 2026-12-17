@@ -128,6 +128,9 @@ Memory Sizing Parameters
    * - ``PAGU_LEVELS_PSUM``
      - ``5``
      - Nested loops for reading the psum buffer (address and cluster)
+   * - ``PSUM_DELAY_STAGES``
+     - ``22``
+     - Stages of the psum delay line in ``OpenEye_Cluster``; 1 works for a single cluster; with two cluster columns some runs hang with 1
 
 Router Configuration Parameters
 --------------------------------

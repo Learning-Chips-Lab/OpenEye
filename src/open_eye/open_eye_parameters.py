@@ -300,6 +300,17 @@ class OpenEyeParameters(object):
         }.items():
             setattr(self, name, int(os.getenv(name) or default))
 
+        # === OPTIONAL FEATURES ===
+        # 0 removes the registers of the feature (enable in regmap.yaml) and with them its logic. A layer
+        # that needs the feature then raises an error.
+        self.QUANTIZED_OUTPUT_ENABLED = int(os.getenv("QUANTIZED_OUTPUT_ENABLED") or 1)  # INT8 results for the host
+        self.TILING_ENABLED = int(os.getenv("TILING_ENABLED") or 1)  # Parts of a layer in one psum buffer
+
+        # Cycles the psums are delayed between the PEs and the psum buffer, at least 1.
+        self.PSUM_DELAY_STAGES = int(os.getenv("PSUM_DELAY_STAGES") or 22)
+        if self.PSUM_DELAY_STAGES < 1:
+            raise ValueError(f"PSUM_DELAY_STAGES = {self.PSUM_DELAY_STAGES}: at least 1 needed")
+
         # === NESTED LOOPS OF THE PAGUS ===
         # A layer that needs more loops raises an error (see pagu_registers in layer_parameters.py).
         for name, default, minimum in (

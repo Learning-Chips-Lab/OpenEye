@@ -113,6 +113,7 @@ def layout_registers(regmap_yaml_path):
         layout.append({
             "name": reg["name"],
             "width": width,
+            "width_expr": str(reg["width"]),
             "count": count,
             "value_width": value_width,
             "enabled": enabled,
@@ -139,6 +140,18 @@ def _default_regmap_dir():
         os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "test", "cocotb_fpga"))
 
 
+def _field(reg, value, width):
+    """Bits of a value; raises a ValueError if it does not fit. Negative values wrap around, as in the RTL."""
+    value = int(value)
+    if not -(1 << (width - 1)) <= value < (1 << width):
+        raise ValueError(
+            "pack_registers: the layer needs %s = %d, but the register has only %d bits in this hardware "
+            "configuration. Increase the parameters of its width in regmap.yaml: %s."
+            % (reg["name"], value, width, reg["width_expr"])
+        )
+    return value & ((1 << width) - 1)
+
+
 def _join_values(reg, values):
     """Bits of a register with several values; too many values raise a ValueError."""
     if len(values) > reg["count"]:
@@ -146,8 +159,7 @@ def _join_values(reg, values):
             "pack_registers: %s has %d values, but this hardware configuration has room for %d "
             "(see count in regmap.yaml)." % (reg["name"], len(values), reg["count"])
         )
-    mask = (1 << reg["value_width"]) - 1
-    return sum((int(value) & mask) << (i * reg["value_width"]) for i, value in enumerate(values))
+    return sum(_field(reg, value, reg["value_width"]) << (i * reg["value_width"]) for i, value in enumerate(values))
 
 
 def _split_values(reg, bits):
@@ -184,7 +196,9 @@ def pack_registers(values, regmap_yaml_path=None):
                     "register disabled (see enable in regmap.yaml)." % (reg["name"], value)
                 )
             continue
-        stream |= (value & ((1 << reg["width"]) - 1)) << reg["pos"]
+        if reg["count"] is None:
+            value = _field(reg, value, reg["width"])
+        stream |= value << reg["pos"]
     word_mask = (1 << dma_bitwidth) - 1
     return [(stream >> (i * dma_bitwidth)) & word_mask for i in range(transmissions)]
 

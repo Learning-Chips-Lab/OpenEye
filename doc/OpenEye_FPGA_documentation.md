@@ -313,7 +313,17 @@ All other widths are localparams in `OpenEye_FPGA.v`, derived from these and fro
 - `pagu_registers` (`layer_parameters.py`) removes the loops that run only once (limit 0) and moves the others to the lowest levels. If more loops are left than the hardware has levels, it raises a `ValueError`.
 - The psum PAGU counts the address and the cluster at once: every entry of `psum_pagu_inc` is `{cluster, address}`. The cluster is needed when the data leaves the psum RAM, so a shift register delays it by 3 cycles (`cluster_delay` in `psum_pipeline.v`).
 
-### 3.7 Derived / Computed Parameters
+### 3.7 Switches for Small Devices
+
+| Parameter | Default | Description |
+|---|---|---|
+| `TILING_ENABLED` | `1` | `0` drops the registers `psum_addr_start` and `psum_addr_skip`: a layer whose results stay on the chip cannot be split anymore |
+| `QUANTIZED_OUTPUT_ENABLED` | `1` | `0` drops the register `quantize_output`: results for the host are always 32-bit psums |
+| `PSUM_DELAY_STAGES` | `22` | Stages of the psum delay line in `OpenEye_Cluster`, at least 1. One stage works for a single cluster (MNIST, conv layers); with two cluster columns some runs hang with 1 stage, there the smallest value is not known |
+
+The first two are environment variables only and work through the `enable` expressions in `regmap.yaml`; a layer that needs a missing register raises a `ValueError`. `yosys/gatemate.mk` shows a configuration with all optional features off (GateMate A1, see [deployment](source/fpga/deployment.md)).
+
+### 3.8 Derived / Computed Parameters
 
 | Parameter | Formula | Description |
 |---|---|---|

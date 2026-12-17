@@ -218,6 +218,30 @@ encoding on-chip). Quantize with the artifact's `input_scale` /
 Output: the final readback delivers packed psum words; dequantize with
 `output_scale` / `output_zero_point`.
 
+## Open-source flow for the GateMate A1
+
+`yosys/Makefile` runs Yosys, nextpnr and `gmpack` for the CCGM1A1. It is independent of the stages above and
+targets the MNIST test network with half the filters (`MNIST_ALPHA=0.5`) on one cluster with 4 x 3 PEs.
+
+```bash
+cd yosys
+export OSS_CAD_SUITE=/path/to/oss-cad-suite   # or have the tools in PATH
+make            # headers, synthesis, resource report, place and route
+make bit        # the same and the bitstream
+make sim        # MNIST in the FPGA testbench with exactly the same parameters
+```
+
+All parameters are in `yosys/gatemate.mk`. The widths and memories have the smallest values that fit this network.
+If another layer needs more, the mapping stops with an error that names the width expression. Single values can be
+changed on the command line, e.g. `make GATEMATE_EXTRA="QUANT_AMOUNT=16"`. Results are in `yosys/runs/trial_<time>/`.
+
+With `OSS_CAD_SUITE` set as above only the synthesis uses the suite. Do not source its `environment` script before
+`make sim`, because it replaces the Python of the simulation.
+
+`FREQ_MHZ` (default 10) is the target for nextpnr, `SEED` its start value. The estimate after routing is about
+20 MHz for four tested seeds; targets of 25 MHz and more failed. `olimex.ccf` holds the pin locations; nextpnr runs with
+`allow-unconstrained`, so pins that are missing there are placed freely.
+
 ## Current limitations
 
 - Runtime input patching (`openeye_run` with a non-NULL input) requires
