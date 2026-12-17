@@ -104,7 +104,6 @@ The hardware requires precise register configuration transmitted as a sequence o
 | skipWght_reg | 1 | Skip weight loading |
 | skipPsum_reg | 1 | Skip partial sum loading |
 | psum_delay_reg | 4 | Pipeline delay for psums |
-| kernel_per_pe_cluster_reg | 4 | Kernels per cluster |
 | kernel_size | 4 | Kernel size (2-7) |
 | needed_wght_cycles_reg | 8 | Weight computation cycles |
 | needed_cycles_reg | 18 | Total computation cycles |
@@ -637,7 +636,6 @@ def write_layer_config(params, layer_params, layer_repetition):
         "skipWght_reg": skipWght,
         "skipPsum_reg": skipPsum,
         "psum_delay_reg": calculate_pipeline_delay(layer_params),
-        "kernel_per_pe_cluster_reg": layer_params.kernels_per_cluster,
         # ... (40 more registers)
     }
 

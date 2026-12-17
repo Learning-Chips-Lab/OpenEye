@@ -77,10 +77,8 @@
 ///   PE_COLUMNS             - Amount of columns of process elements
 ///   CLUSTER_ROWS           - Amount of rows of clusters
 ///   CLUSTER_COLUMNS        - Amount of columns of clusters
-///   IACT_PER_PE            - Maximum Iact Words in process element
 ///   WGHT_PER_PE            - Maximum Wght Words in process element
 ///   PSUM_PER_PE            - Maximum Psum Words in process element
-///   IACT_PER_PE            - Iact words in PE
 ///   PSUM_PER_PE            - Psum words in PE
 ///   WGHT_PER_PE            - Wght words in PE
 ///   IACT_MEM_ADDR_WORDS    - Number of words in IACT GLB
@@ -107,7 +105,6 @@
 ///   psum_data_o             - Psum Data Port Out
 ///   psum_enable_o           - Psum Enable Port Out
 ///   psum_ready_i            - Psum Ready Port In
-///   data_mode_i             - Specify if data is compressed or not, 0:compressed, 1:not compressed
 ///   gemm_mode_i             - Dataflow select: 0 = row-stationary convolution (default),
 ///                             1 = output-stationary GEMM (forwarded to every PE_cluster)
 ///   router_mode_iact_i      - Configure Router Iact
@@ -115,7 +112,6 @@
 ///   router_mode_psum_i      - Configure Router Psum
 ///
 ///   delay_psum_glb_i        - Chooses the needed delay for the psum data
-///   fraction_bit_i          - Fraction bit for fixed point arithmetic
 ///
 
 module OpenEye_Parallel #(
@@ -144,18 +140,15 @@ module OpenEye_Parallel #(
     parameter  TRANS_BITWIDTH_PSUM = 40,
     parameter  DATA_IACT_OVERHEAD  = 4,
     parameter  CLUSTER_COLUMNS     = 2,
-    parameter  IACT_PER_PE         = 16,
     parameter  PSUM_PER_PE         = 32,
     parameter  WGHT_PER_PE         = 96,
     parameter  IACT_ADDR_PER_PE    = 9,
-    parameter  WGHT_ADDR_PER_PE    = 16,
     parameter  IACT_MEM_ADDR_WORDS = 512,
     parameter  PSUM_MEM_ADDR_WORDS = 384,
     parameter  ROUTER_MODES_IACT   = 6,
     parameter  ROUTER_MODES_WGHT   = 1,
     parameter  ROUTER_MODES_PSUM   = 3,
     parameter  CYCLE_WIDTH         = 32,
-    parameter  SIZE_X_WIDTH        = 12,
     parameter  KERNEL_WIDTH        = 4,   // At most CONFIG_FIELD_WIDTH-2
     parameter  PSUM_DELAY_WIDTH    = $clog2(PSUM_PER_PE+1),
     localparam IACT_MEM_ADDR_BITS  = $clog2(IACT_MEM_ADDR_WORDS),
@@ -190,25 +183,17 @@ module OpenEye_Parallel #(
     output     [                    CLUSTERS*NUM_GLB_PSUM-1:0] psum_enable_o,
     input      [                    CLUSTERS*NUM_GLB_PSUM-1:0] psum_ready_i,
     input                                                      status_reg_enable_i,
-    input                                                      data_mode_i,
     // Dataflow select: 0 = row-stationary (default), 1 = output-stationary GEMM
     input                                                      gemm_mode_i,
     // Raw weight stream flag: 1 = weights arrive uncompressed (dense/GEMM
     // layers); all-zero weight words are stored instead of being skipped.
     // Forwarded to every PE via bit 9 of the FIRST_PARAMS config stream.
     input                                                      raw_wght_i,
-    input      [               $clog2(DATA_PSUM_BITWIDTH)-1:0] fraction_bit_i,
     input      [                              CYCLE_WIDTH-1:0] needed_cycles_i,
-    input      [                $clog2(CLUSTER_COLUMNS+1)-1:0] needed_x_cls_i,
     input      [                   $clog2(CLUSTER_ROWS+1)-1:0] needed_y_cls_i,
     input      [                    $clog2(PSUM_PER_PE+1)-1:0] filters_i,
-    input      [                             SIZE_X_WIDTH-1:0] iact_size_x_i,
     input      [               $clog2(IACT_ADDR_PER_PE+1)-1:0] iact_channels_per_pe_i,
-    input      [               $clog2(WGHT_ADDR_PER_PE+1)-1:0] wght_addr_len_i,
-    input      [                             NUM_GLB_PSUM-1:0] pooling_cluster_mode_i,
     input      [                         PSUM_DELAY_WIDTH-1:0] delay_psum_glb_i,
-    input      [                    $clog2(IACT_PER_PE+1)-1:0] input_activations_i,
-    input      [          ((PE_ROWS > 1) ? $clog2(PE_ROWS) : 1)-1:0] kernel_per_pe_cluster_i,
     input      [                             KERNEL_WIDTH-1:0] kernel_size_y_i,
     input      [                             CLUSTERS*PES-1:0] compute_mask_i,
     input      [      $clog2(NUM_GLB_IACT+1)*CLUSTERS*PES-1:0] iact_choose_i,
@@ -243,7 +228,6 @@ module OpenEye_Parallel #(
   ///#######################
 
   ///Register, that occupy hyperparameters
-  reg                                                  data_mode_reg;
   reg                                                  gemm_mode_reg;
   reg  [                         PSUM_DELAY_WIDTH-1:0] delay_psum_glb_reg;
   reg  [                             CLUSTERS*PES-1:0] compute_cluster_i_reg;
@@ -271,9 +255,7 @@ module OpenEye_Parallel #(
   wire                                                 compute_i_w;
   reg                                                  start_new_cycle;
   wire                                                 status_reg_enable_i_w;
-  wire                                                 data_mode_i_w;
   wire                                                 gemm_mode_i_w;
-  wire [          ((PE_ROWS > 1) ? $clog2(PE_ROWS) : 1)-1:0] kernel_per_pe_cluster_i_w;
   wire [                             CLUSTERS*PES-1:0] compute_mask_i_w;
   reg  [TRANS_BITWIDTH_IACT*CLUSTERS*NUM_GLB_IACT-1:0] iact_data_i_reg;
   reg  [                    CLUSTERS*NUM_GLB_IACT-1:0] iact_enable_i_reg;
@@ -282,14 +264,12 @@ module OpenEye_Parallel #(
   wire [                    CLUSTERS*NUM_GLB_WGHT-1:0] wght_ready_o_reg;
   reg                                                  compute_i_reg;
   reg                                                  status_reg_enable_i_reg;
-  reg                                                  data_mode_i_reg;
   reg                                                  gemm_mode_i_reg;
   reg                                                  raw_wght_i_reg;
   reg  [                              CYCLE_WIDTH-1:0] needed_cycles_i_reg;
   reg  [                   $clog2(CLUSTER_ROWS+1)-1:0] needed_y_cls_i_reg;
   reg  [                    $clog2(PSUM_PER_PE+1)-1:0] filters_reg;
   reg  [               $clog2(IACT_ADDR_PER_PE+1)-1:0] iact_channels_per_pe_i_reg;
-  reg  [          ((PE_ROWS > 1) ? $clog2(PE_ROWS) : 1)-1:0] kernel_per_pe_cluster_i_reg;
   reg  [                             CLUSTERS*PES-1:0] compute_mask_i_reg;
   reg                                                  enable_stream_reg;
   reg  [                        CONFIG_WORD_WIDTH-1:0] data_stream_reg;
@@ -310,12 +290,6 @@ module OpenEye_Parallel #(
   localparam COMPUTING = 1;
 
   reg fsm_current_state;
-
-
-  localparam WGHT_READY = 0;
-  localparam WGHT_BUSY = 1;
-
-  reg fsm_wght_current_state;
 
 
   ///#######################
@@ -387,7 +361,6 @@ module OpenEye_Parallel #(
   always @(posedge clk_i, negedge rst_n) begin
     if (!rst_n) begin  ///Reset
       start_new_cycle                <= 0;
-      data_mode_reg                  <= 0;
       gemm_mode_reg                  <= 0;
       delay_psum_glb_reg             <= 0;
       compute_mask_reg               <= 0;
@@ -398,14 +371,12 @@ module OpenEye_Parallel #(
       compute_cluster_i_reg          <= 0;
       compute_i_reg                  <= 0;
       status_reg_enable_i_reg        <= 0;
-      data_mode_i_reg                <= 0;
       gemm_mode_i_reg                <= 0;
       raw_wght_i_reg                 <= 0;
       needed_cycles_i_reg            <= 0;
       needed_y_cls_i_reg             <= 0;
       filters_reg                    <= 0;
       iact_channels_per_pe_i_reg     <= 0;
-      kernel_per_pe_cluster_i_reg    <= 0;
       router_mode_wght_reg           <= 0;
       router_mode_iact_reg           <= 0;
       cycle_break_counter            <= 0;
@@ -418,14 +389,12 @@ module OpenEye_Parallel #(
       ///Regs for ports
       compute_i_reg               <= compute_i;
       status_reg_enable_i_reg     <= status_reg_enable_i;
-      data_mode_i_reg             <= data_mode_i;
       gemm_mode_i_reg             <= gemm_mode_i;
       raw_wght_i_reg              <= raw_wght_i;
       needed_cycles_i_reg         <= needed_cycles_i;
       needed_y_cls_i_reg          <= needed_y_cls_i;
       filters_reg                 <= filters_i;
       iact_channels_per_pe_i_reg  <= iact_channels_per_pe_i;
-      kernel_per_pe_cluster_i_reg <= kernel_per_pe_cluster_i;
       compute_mask_i_reg          <= compute_mask_i;
       iact_ready_o                <= iact_ready_o_w;
       psum_data_i_reg             <= psum_data_i;
@@ -434,10 +403,8 @@ module OpenEye_Parallel #(
       psum_enable_i_reg           <= psum_enable_i;
       if (status_reg_enable_i_w) begin
         cycle_break_counter         <= 0;
-        data_mode_reg               <= data_mode_i_w;
         gemm_mode_reg               <= gemm_mode_i_w;
         delay_psum_glb_reg          <= delay_psum_glb_i;
-        kernel_per_pe_cluster_i_reg <= kernel_per_pe_cluster_i_w;
         compute_mask_reg            <= compute_mask_i_w;
         router_mode_iact_reg        <= router_mode_iact_i;
         router_mode_wght_reg        <= router_mode_wght_i;
@@ -490,7 +457,6 @@ module OpenEye_Parallel #(
 
   always @(posedge clk_i, negedge rst_n) begin
     if (!rst_n) begin  ///Reset
-      fsm_wght_current_state <= WGHT_READY;
       wght_enable_i_reg      <= 0;
       wght_data_i_reg        <= 0;
       wght_ready_o           <= 0;
@@ -498,26 +464,6 @@ module OpenEye_Parallel #(
       wght_data_i_reg   <= wght_data_i;
       wght_enable_i_reg <= wght_enable_i;
       wght_ready_o      <= wght_ready_o_reg;
-      case (fsm_wght_current_state)
-
-        WGHT_READY: begin
-          if (compute_i) begin
-            fsm_wght_current_state <= WGHT_BUSY;
-          end
-        end
-        
-        WGHT_BUSY: begin
-          if ((compute_cluster_i_reg != 0) & (finished_cycles == needed_cycles_i_reg)) begin
-            fsm_wght_current_state <= WGHT_READY;
-          end
-          if ((data_mode_reg) & (finished_cycles == 1)) begin
-            fsm_wght_current_state <= WGHT_READY;
-          end
-        end
-
-        default: begin
-        end
-      endcase
     end
   end
   
@@ -791,9 +737,7 @@ module OpenEye_Parallel #(
       assign wght_enable_i_w           = wght_enable_i_reg;
       assign compute_i_w               = compute_i_reg;
       assign status_reg_enable_i_w     = status_reg_enable_i_reg;
-      assign data_mode_i_w             = data_mode_i_reg;
       assign gemm_mode_i_w             = gemm_mode_i_reg;
-      assign kernel_per_pe_cluster_i_w = kernel_per_pe_cluster_i_reg;
       assign compute_mask_i_w          = compute_mask_i_reg;
 
     end else begin : gen_non_pipelined_ports
@@ -805,9 +749,7 @@ module OpenEye_Parallel #(
 
       assign compute_i_w               = compute_i;
       assign status_reg_enable_i_w     = status_reg_enable_i;
-      assign data_mode_i_w             = data_mode_i;
       assign gemm_mode_i_w             = gemm_mode_i;
-      assign kernel_per_pe_cluster_i_w = kernel_per_pe_cluster_i;
       assign compute_mask_i_w          = compute_mask_i;
     end
 

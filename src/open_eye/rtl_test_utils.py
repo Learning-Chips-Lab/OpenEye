@@ -28,7 +28,6 @@ from open_eye.rtl_buffer_utils import (
 )
 from open_eye.rtl_debug_monitors import (
     cluster_iact_counts,
-    conv_array_seen,
     converter_store_counts,
     dump_compute_mask,
     dump_convert_iact_limits,

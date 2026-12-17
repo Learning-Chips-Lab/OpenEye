@@ -175,8 +175,6 @@ class LayerParameters:
         self.store_in_psum = 0
         self.needed_wght_cycles = 1
         self.fsm_psum_limit = 1
-        self.cluster_per_conv_cycle = 4
-        self.iact_converter_max_cycles = 1
         self.iact_x_pos_inc = 1
         self.iact_buffer_words_per_write = 12
         self.iact_words_per_compute = 0
@@ -205,8 +203,6 @@ class LayerParameters:
         self.y_lines_per_calculation = 1
         self.iact_x_line_repetitions = 1
         self.different_kernels_per_calculation = 1
-        self.buffer_cycles_for_x_iact = 1
-        self.start_param_array = 1
         self.channel_div_trans = 0
 
         # === FPGA-Specific Parameters ===
@@ -215,30 +211,15 @@ class LayerParameters:
         self.quant_factors_exceeded = False  # more different factors than QUANT_AMOUNT
 
         # === Programmable Address Generation Unit ===
-        self.iact_read_limit_0 = 0
-        self.iact_read_limit_1 = 0
-        self.iact_read_limit_2 = 0
-        self.iact_read_limit_3 = 0
-        self.iact_read_limit_4 = 0
-        self.iact_read_inc_0 = 0
-        self.iact_read_inc_1 = 0
-        self.iact_read_inc_2 = 0
-        self.iact_read_inc_3 = 0
-        self.iact_read_inc_4 = 0
-        self.iact_write_limit_0 = 0
-        self.iact_write_limit_1 = 0
-        self.iact_write_limit_2 = 0
-        self.iact_write_limit_3 = 0
-        self.iact_write_limit_4 = 0
-        self.iact_write_inc_0 = 0
-        self.iact_write_inc_1 = 0
-        self.iact_write_inc_2 = 0
-        self.iact_write_inc_3 = 0
-        self.psum_pagu_cs_limit = [0, 0, 0, 0, 0, 0]
-        self.psum_pagu_cs_inc = [0, 0, 0, 0, 0, 0]
-        self.psum_pagu_loop_limit = [0, 0, 0, 0, 0, 0]
-        self.psum_pagu_addr_inc = [0, 0, 0, 0, 0, 0]
-
+        # One entry per nested loop, innermost loop first. Loops with limit 0 run once; pagu_registers
+        # removes them, so the lists may have more entries than the hardware has levels.
+        self.iact_read_limit = [0]
+        self.iact_read_inc = [0]
+        self.iact_write_limit = [0]
+        self.iact_write_inc = [0]
+        self.psum_pagu_limit = [0]
+        self.psum_pagu_addr_inc = [0]
+        self.psum_pagu_cluster_inc = [0]
 
         self.needed_cluster_rows = 0
         self.needed_clusters     = 0
@@ -791,42 +772,76 @@ class LayerParameters:
         is_depthwise = "depthwise" in self.layer_name
 
         # === IACT Read PAGU ===
-        self.iact_read_limit_0 = (self.channel_div_trans * self.needed_Iact_writes) - 1
-        self.iact_read_limit_1 = math.ceil(self.diff_iact_layer) - 1
-        self.iact_read_limit_2 = 0 if is_depthwise else (self.needed_wght_cycles - 1)
-        self.iact_read_limit_3 = self.iact_x_line_repetitions - 1
-        self.iact_read_limit_4 = self.psum_size_y - 1
-
-        self.iact_read_inc_0 = self.iact_repetitions_per_write
-        self.iact_read_inc_1 = math.ceil(self.iact_buffer_words_per_write / self.diff_iact_layer)
-        self.iact_read_inc_2 = 0
-
-        if self.Y_Cluster_Packages == 1 and params.Clusters_X == 1:
-            self.iact_read_inc_3 = self.channel_div_trans * params.NUM_GLB_PSUM * self.strideX
-        else:
-            self.iact_read_inc_3 = self.channel_div_trans * self.needed_Iact_writes * params.NUM_GLB_IACT
+        repeat_inc = self.channel_div_trans * params.NUM_GLB_PSUM * self.strideX
+        if self.Y_Cluster_Packages != 1 or params.Clusters_X != 1:
+            repeat_inc = self.channel_div_trans * self.needed_Iact_writes * params.NUM_GLB_IACT
             cluster_span = (params.Clusters_X * self.Y_Cluster_Packages) - 1
             if cluster_span * (params.NUM_GLB_PSUM * self.strideX) < self.kernel_shape[0] - 1:
-                self.iact_read_inc_3 += (
-                    cluster_span * ((params.NUM_GLB_PSUM + 1) * self.strideX) - self.kernel_shape[0]
-                )
-        self.iact_read_inc_4 = self.iact_read_inc_0 * self.strideY
+                repeat_inc += cluster_span * ((params.NUM_GLB_PSUM + 1) * self.strideX) - self.kernel_shape[0]
+        channel_words = math.ceil(self.iact_buffer_words_per_write / self.diff_iact_layer)
+        self._set_loops(
+            ("iact_read_limit", "iact_read_inc"),
+            ((self.channel_div_trans * self.needed_Iact_writes) - 1, self.iact_repetitions_per_write),  # one computation
+            (math.ceil(self.diff_iact_layer) - 1, channel_words),                                     # channel groups
+            (0 if is_depthwise else self.needed_wght_cycles - 1, 0),                                  # filter sets
+            (self.iact_x_line_repetitions - 1, repeat_inc),                                           # parts of a row
+            (self.psum_size_y - 1, self.iact_repetitions_per_write * self.strideY),                   # output rows
+        )
 
         # === IACT Write PAGU ===
-        self.iact_write_limit_0 = (
-            math.ceil(self.iact_buffer_words_per_write / self.channel_div_trans / self.diff_iact_layer) - 1
+        self._set_loops(
+            ("iact_write_limit", "iact_write_inc"),
+            (
+                math.ceil(self.iact_buffer_words_per_write / self.channel_div_trans / self.diff_iact_layer) - 1,
+                self.channel_div_trans,
+            ),
+            (self.channel_div_trans - 1, 1),
+            (self.diff_iact_layer - 1, channel_words),
         )
-        self.iact_write_limit_1 = self.channel_div_trans - 1
-        self.iact_write_limit_2 = self.diff_iact_layer - 1
-        self.iact_write_limit_3 = 0
-        self.iact_write_limit_4 = 0
-
-        self.iact_write_inc_0 = self.channel_div_trans
-        self.iact_write_inc_1 = 1
-        self.iact_write_inc_2 = math.ceil(self.iact_buffer_words_per_write / self.diff_iact_layer)
-        self.iact_write_inc_3 = 0
 
         self._set_psum_pagu(params)
+
+    def _set_loops(self, names, *loops):
+        """Set the lists of a PAGU from its loops (limit, increment, ...), innermost loop first."""
+        for name, values in zip(names, zip(*loops)):
+            setattr(self, name, list(values))
+
+    def _compact_loops(self, name, levels, limit, *increments, keep=0):
+        """Remove the loops with limit 0 and move the others to the lowest levels of a PAGU.
+
+        A loop that runs once does not change the sequence of addresses. The first `keep` loops
+        always stay. Raises a ValueError if the hardware has too few levels for the rest.
+        """
+        used = [level for level, value in enumerate(limit) if value != 0 or level < keep]
+        if len(used) > levels:
+            raise ValueError(
+                f"Layer '{self.layer_name}': the {name} PAGU needs {len(used)} nested loops (limits "
+                f"{[int(limit[level]) for level in used]}), but the hardware has only {levels} levels. "
+                f"Increase PAGU_LEVELS_{name}."
+            )
+        return [[int(values[level]) for level in used] for values in (limit, *increments)]
+
+    def pagu_registers(self, params):
+        """Values of the PAGU registers in regmap.yaml: only loops that run more than once."""
+        # Level 0 is the loop within a computation, the hardware treats it in its own way.
+        read_limit, read_inc = self._compact_loops(
+            "IACT_READ", params.PAGU_LEVELS_IACT_READ, self.iact_read_limit, self.iact_read_inc, keep=1)
+        write_limit, write_inc = self._compact_loops(
+            "IACT_WRITE", params.PAGU_LEVELS_IACT_WRITE, self.iact_write_limit, self.iact_write_inc)
+        psum_limit, addr_inc, cluster_inc = self._compact_loops(
+            "PSUM", params.PAGU_LEVELS_PSUM, self.psum_pagu_limit, self.psum_pagu_addr_inc, self.psum_pagu_cluster_inc)
+        addr_bits = params.BUFFER_WIDTH_PSUM
+        return {
+            "iact_read_limit": read_limit,
+            "iact_read_inc": read_inc,
+            "iact_write_limit": write_limit,
+            "iact_write_inc": write_inc,
+            "psum_pagu_limit": psum_limit,
+            # The psum PAGU counts the address and, in the bits above it, the cluster.
+            "psum_pagu_inc": [
+                cluster << addr_bits | addr % (1 << addr_bits) for addr, cluster in zip(addr_inc, cluster_inc)
+            ],
+        }
 
     def _read_clusters(self, params):
         """Cluster packages read from the psum buffer per output row and pass."""
@@ -843,67 +858,35 @@ class LayerParameters:
         """Read order of the psum buffer for conv layers (see _set_quantized_readout)."""
         channel_group = 4 if "depthwise" in self.layer_name and not self._wants_quantized_output(params) else 2
         max_channels = min(self.different_kernels_per_calculation, channel_group)
-        self.psum_pagu_cs_limit[0] = max_channels - 1
-        self.psum_pagu_cs_limit[1] = math.ceil(channel_group / max_channels) - 1
+        kernels = self.different_kernels_per_calculation
         # Clusters that are read one after the other. With kernels that span several cluster rows only
         # the first row of a package holds results, so the PAGU needs a second loop to skip the others.
         # It always reads whole rows of packages, the hardware drops the columns beyond the output width.
         row_clusters = self.needed_clusters
         if self.used_Y_cluster > 1 and self.needed_clusters > params.Clusters_X:
             row_clusters = params.Clusters_X
-        self.psum_pagu_cs_limit[2] = row_clusters - 1
-        self.psum_pagu_cs_limit[3] = math.ceil(self.needed_clusters / row_clusters) - 1
-        self.psum_pagu_cs_limit[4] = self.iact_x_line_repetitions * self.psum_size_y - 1
-        self.psum_pagu_cs_limit[5] = math.floor(self.different_kernels_per_calculation / max_channels) - 1
-
-        if self.different_kernels_per_calculation == 1:
-            self.psum_pagu_cs_inc[0] = 0
-        else:
-            self.psum_pagu_cs_inc[0] = self._cluster_index(self.reserved_clusters, params)
-        self.psum_pagu_cs_inc[1] = 0
-        self.psum_pagu_cs_inc[2] = 1
-        self.psum_pagu_cs_inc[3] = self._cluster_index(row_clusters, params)
-        self.psum_pagu_cs_inc[4] = 0
-        self.psum_pagu_cs_inc[5] = self._cluster_index(max_channels * self.reserved_clusters, params)
-
-        self.compact_and_pad_in_place(self.psum_pagu_cs_limit, self.psum_pagu_cs_inc)
-
-        self.psum_pagu_loop_limit[0] = max_channels - 1
-        self.psum_pagu_addr_inc[0] = 0
-
-        self.psum_pagu_loop_limit[1] = math.ceil(channel_group / max_channels) - 1
-        self.psum_pagu_addr_inc[1] = 1
-
-        self.psum_pagu_loop_limit[2] = self._read_clusters(params) - 1
-        self.psum_pagu_addr_inc[2] = 0
-
-        self.psum_pagu_loop_limit[3] = self.iact_x_line_repetitions * self.psum_size_y - 1
-        self.psum_pagu_addr_inc[3] = math.ceil(self.filter_slots / self.different_kernels_per_calculation)
-
-        self.psum_pagu_loop_limit[4] = math.floor(self.different_kernels_per_calculation / max_channels) - 1
-        self.psum_pagu_addr_inc[4] = 0
-
-        self.psum_pagu_loop_limit[5] = math.ceil(self.filters / channel_group) - 1
-        self.psum_pagu_addr_inc[5] = math.ceil(channel_group / max_channels)
-
-        self.compact_and_pad_in_place(self.psum_pagu_loop_limit, self.psum_pagu_addr_inc)
-
-    @staticmethod
-    def compact_and_pad_in_place(primary_list: list, secondary_list: list) -> None:
-        """Compact non-zero entries in primary_list (and corresponding secondary_list) to the front."""
-        write_idx = 0
-        n = len(primary_list)
-
-        for read_idx in range(n):
-            if primary_list[read_idx] != 0:
-                primary_list[write_idx] = primary_list[read_idx]
-                secondary_list[write_idx] = secondary_list[read_idx]
-                write_idx += 1
-
-        while write_idx < n:
-            primary_list[write_idx] = 0
-            secondary_list[write_idx] = 0
-            write_idx += 1
+        # Every loop adds its increment to the address and to the index of the cluster.
+        self._set_loops(
+            ("psum_pagu_limit", "psum_pagu_addr_inc", "psum_pagu_cluster_inc"),
+            # kernels of a channel group that are in different clusters
+            (max_channels - 1, 0, 0 if kernels == 1 else self._cluster_index(self.reserved_clusters, params)),
+            # filters of a channel group that are in the same cluster
+            (math.ceil(channel_group / max_channels) - 1, 1, 0),
+            # clusters (packages) of a row of packages
+            (row_clusters - 1, 0, 1),
+            # rows of packages
+            (math.ceil(self.needed_clusters / row_clusters) - 1, 0, self._cluster_index(row_clusters, params)),
+            # output rows
+            (
+                self.iact_x_line_repetitions * self.psum_size_y - 1,
+                math.ceil(self.filter_slots / kernels),
+                0,
+            ),
+            # groups of kernels that are computed at the same time
+            (kernels // max_channels - 1, 0, self._cluster_index(max_channels * self.reserved_clusters, params)),
+            # channel groups of a kernel
+            (math.ceil(self.filters / channel_group) - 1, math.ceil(channel_group / max_channels), 0),
+        )
 
     def calculate_transmission_cycles(self, params):
         """Calculate DMA transmission cycle counts for IACT, WGHT, and PSUM streams."""
@@ -1024,9 +1007,6 @@ class LayerParameters:
             self.used_wght_addr_per_PE -= 1
 
         self.psum_storage_cycles = self.diff_iact_layer
-        self.buffer_cycles_for_x_iact = 1
-
-        self.start_param_array = (1 << (params.Clusters_X * params.Clusters_Y * params.NUM_GLB_IACT)) - 1
 
         wght_denom = self.used_channels if is_depthwise else self.used_psum_per_PE
         self.needed_wght_cycles = math.ceil(self.filters / (wght_denom * self.different_kernels_per_calculation))
@@ -1052,17 +1032,6 @@ class LayerParameters:
                 )
                 // 8
             ) + 12
-
-        if self.channels == 1:
-            self.iact_converter_max_cycles = math.ceil(
-                self.buffer_cycles_for_x_iact * self.iact_x_line_repetitions * (self.iact_size_y + self.kernel_size[1]) / 2
-            )
-        else:
-            self.iact_converter_max_cycles = (
-                self.buffer_cycles_for_x_iact
-                * self.iact_x_line_repetitions
-                * ((self.iact_size_y + self.kernel_size[1]) - 1)
-            )
 
         full_temp = self.needed_Iact_writes * self.channel_div_trans
         dilation_pes = (self.kernel_shape[0] - self.strideX) - (
@@ -1315,7 +1284,7 @@ class LayerParameters:
             tile.needed_refreshes_mx = [[r * sets // total_sets for r in tile.needed_refreshes_mx[0]]]
             if not self.fully_connected:
                 tile.needed_wght_cycles = sets
-                tile.iact_read_limit_2 = sets - 1
+                tile.iact_read_limit = [*self.iact_read_limit[:2], sets - 1, *self.iact_read_limit[3:]]
             tile.skipIact = int(self.skipIact or (index > 0 and order[index - 1][0] == row))
             tile.skipWght = int(index > 0 and order[index - 1][1] == part)
             if to_host:
@@ -1329,10 +1298,9 @@ class LayerParameters:
                     "output_cycles",
                     "psum_output_words",
                     "quant_filter_cycles",
-                    "psum_pagu_cs_limit",
-                    "psum_pagu_cs_inc",
-                    "psum_pagu_loop_limit",
+                    "psum_pagu_limit",
                     "psum_pagu_addr_inc",
+                    "psum_pagu_cluster_inc",
                 ):
                     setattr(tile, name, getattr(self, name))
                 # Psum addresses: output row > x block > filter set > psum of a PE
@@ -1382,8 +1350,6 @@ class LayerParameters:
                 (self.output_cycles * self.filter_slots * params.Clusters * params.NUM_GLB_PSUM)
                 / math.ceil(params.DMA_BITWIDTH / 32)
             )
-            for name in ("psum_pagu_cs_limit", "psum_pagu_cs_inc", "psum_pagu_loop_limit", "psum_pagu_addr_inc"):
-                setattr(self, name, [0] * 6)
             self._set_psum_pagu(params)
         self._set_quantized_readout(params)
         self.filters = layer_filters
@@ -1469,34 +1435,19 @@ class LayerParameters:
         self.fsm_psum_limit = self.filters + (12 if next_layers else 3)
         self.x_pos_inc = params.Clusters_Y * self.used_iact_per_PE * params.NUM_GLB_WGHT
 
-        self.iact_read_limit_0 = self.needed_Iact_writes * math.ceil(self.used_iact_per_PE / 2)
-        self.iact_read_inc_0 = 1
-        self.iact_read_limit_1 = self.diff_iact_layer - 1
-        self.iact_read_inc_1 = math.ceil(self.needed_Iact_writes * self.used_iact_per_PE / 2)
-        self.iact_read_limit_2 = self.diff_iact_layer - 1
-        self.iact_read_inc_2 = 0
-        self.iact_write_limit_0 = 255
-        self.iact_write_inc_0 = 1
-        self.iact_write_limit_1 = 255
-        self.iact_write_inc_1 = 256
-
-        self.psum_pagu_cs_limit[0] = self.used_psum_per_PE - 1
-        self.psum_pagu_cs_limit[1] = params.Clusters_X - 1
-        self.psum_pagu_cs_limit[2] = 1024 - 1
-
-        self.psum_pagu_cs_inc[0] = 0
-        self.psum_pagu_cs_inc[1] = 1
-
-        self.psum_pagu_loop_limit[0] = self.used_psum_per_PE - 1
-        self.psum_pagu_loop_limit[1] = params.Clusters_X - 1
-        self.psum_pagu_loop_limit[2] = 1024 - 1
-        self.psum_pagu_loop_limit[3] = 0
-        self.psum_pagu_loop_limit[4] = 0
-        self.psum_pagu_addr_inc[0] = 1
-        self.psum_pagu_addr_inc[1] = 0
-        self.psum_pagu_addr_inc[2] = self.used_psum_per_PE
-        self.psum_pagu_addr_inc[3] = 0
-        self.psum_pagu_addr_inc[4] = 0
+        self._set_loops(
+            ("iact_read_limit", "iact_read_inc"),
+            (self.needed_Iact_writes * math.ceil(self.used_iact_per_PE / 2), 1),
+            (self.diff_iact_layer - 1, math.ceil(self.needed_Iact_writes * self.used_iact_per_PE / 2)),
+            (self.diff_iact_layer - 1, 0),
+        )
+        self._set_loops(("iact_write_limit", "iact_write_inc"), (255, 1), (255, 256))
+        self._set_loops(
+            ("psum_pagu_limit", "psum_pagu_addr_inc", "psum_pagu_cluster_inc"),
+            (self.used_psum_per_PE - 1, 1, 0),
+            (params.Clusters_X - 1, 0, 1),
+            (1024 - 1, self.used_psum_per_PE, 0),
+        )
 
         self.iact_words_per_compute = math.ceil(params.NUM_GLB_WGHT / params.NUM_GLB_IACT) * self.used_iact_per_PE + 1
         self.used_Y_cluster = params.Clusters_Y
@@ -1535,9 +1486,6 @@ class LayerParameters:
         total_dense_refreshes = self.diff_iact_layer * self.needed_psum_transmissions
         self.needed_refreshes_mx = [[total_dense_refreshes, 0, total_dense_refreshes]]
         self.psum_storage_cycles = self.diff_iact_layer
-
-        self.buffer_cycles_for_x_iact = params.Clusters_Y
-        self.iact_converter_max_cycles = 1
 
         self.iact_buffer_words_per_write = (
             self.diff_iact_layer * math.ceil(self.used_iact_per_PE / self.cont_iact_channels_glb) * params.NUM_GLB_WGHT

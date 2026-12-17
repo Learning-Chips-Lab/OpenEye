@@ -33,7 +33,19 @@ def set_configuration(monkeypatch, config, dma_bitwidth):
 
 
 def random_values(registers):
-    return {reg["name"]: random.getrandbits(reg["width"]) for reg in registers if reg["enabled"]}
+    return {
+        reg["name"]: random.getrandbits(reg["width"]) if reg["count"] is None
+        else [random.getrandbits(reg["value_width"]) for _ in range(reg["count"])]
+        for reg in registers if reg["enabled"]
+    }
+
+
+def port_value(reg, values):
+    """Value at the port of a register; the first of several values is in the lowest bits."""
+    value = values.get(reg["name"], 0)
+    if isinstance(value, list):
+        return sum(v << (i * reg["value_width"]) for i, v in enumerate(value))
+    return value
 
 
 @cocotb.test()
@@ -46,7 +58,10 @@ async def random_parameters(dut):
     dut.rst_ni.value, dut.write_en.value, dut.dma_data_i.value = 0, 0, 0
     await FallingEdge(dut.clk_i)
     dut.rst_ni.value = 1
-    full = {reg["name"]: (1 << reg["width"]) - 1 for reg in registers if reg["enabled"]}
+    full = {
+        reg["name"]: (1 << reg["width"]) - 1 if reg["count"] is None else [(1 << reg["value_width"]) - 1] * reg["count"]
+        for reg in registers if reg["enabled"]
+    }
     for values in [full, {}] + [random_values(registers) for _ in range(50)]:
         for word in generator.pack_registers(values, REGMAP_DIR):
             while random.random() < 0.3:
@@ -59,7 +74,7 @@ async def random_parameters(dut):
         for reg in registers:
             port = getattr(dut, reg["name"]).value
             assert len(port) == reg["width"], f"{reg['name']}: port has {len(port)} bits, not {reg['width']}"
-            assert int(port) == values.get(reg["name"], 0), f"{reg['name']}: wrong value"
+            assert int(port) == port_value(reg, values), f"{reg['name']}: wrong value"
 
 
 @pytest.mark.parametrize("dma_bitwidth", [32, 64, 128])
@@ -117,3 +132,17 @@ def test_disabled_registers(monkeypatch):
     for name, value in (("stride_x", 2), ("dw_mode", 1), ("max_pooling", 1), ("concat_limit", 7)):
         with pytest.raises(ValueError, match=name):
             generator.pack_registers({name: value}, REGMAP_DIR)
+
+
+def test_registers_with_several_values(monkeypatch):
+    """The number of values follows the configuration; missing values are 0, too many raise an error."""
+    from open_eye import generator
+
+    set_configuration(monkeypatch, FEATURES_ON | {"PAGU_LEVELS_PSUM": "3"}, 64)
+    registers = {reg["name"]: reg for reg in generator.layout_registers(REGMAP_DIR)[0]}
+    assert registers["psum_pagu_limit"]["width"] == 3 * 16
+    assert registers["psum_pagu_inc"]["width"] == 3 * (2 + 19)  # {cluster, address}
+    words = generator.pack_registers({"psum_pagu_limit": [5, 6]}, REGMAP_DIR)
+    assert generator.unpack_registers(words, REGMAP_DIR)["psum_pagu_limit"] == [5, 6, 0]
+    with pytest.raises(ValueError, match="psum_pagu_limit has 4 values"):
+        generator.pack_registers({"psum_pagu_limit": [1, 2, 3, 4]}, REGMAP_DIR)

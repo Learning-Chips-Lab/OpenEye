@@ -92,9 +92,6 @@ Memory Sizing Parameters
    * - ``PES``
      - ``NUM_GLB_PSUM × NUM_GLB_WGHT``
      - PEs per cluster
-   * - ``IACT_PER_PE``
-     - ``16``
-     - Max iact words in PE scratchpad
    * - ``WGHT_PER_PE``
      - ``96``
      - Max weight words in PE scratchpad
@@ -104,9 +101,6 @@ Memory Sizing Parameters
    * - ``IACT_ADDR_PER_PE``
      - ``9``
      - Address words in iact address SPad
-   * - ``WGHT_ADDR_PER_PE``
-     - ``16``
-     - Address words in weight address SPad
    * - ``IACT_MEM_ADDR_WORDS``
      - ``512``
      - IACT GLB depth (words)
@@ -125,6 +119,15 @@ Memory Sizing Parameters
    * - ``BUFFER_WIDTH``
      - ``12``
      - Address width of psum/weight staging buffers
+   * - ``PAGU_LEVELS_IACT_READ``
+     - ``5``
+     - Nested loops of the iact read addresses, at least 2
+   * - ``PAGU_LEVELS_IACT_WRITE``
+     - ``3``
+     - Nested loops of the iact write addresses
+   * - ``PAGU_LEVELS_PSUM``
+     - ``5``
+     - Nested loops for reading the psum buffer (address and cluster)
 
 Router Configuration Parameters
 --------------------------------

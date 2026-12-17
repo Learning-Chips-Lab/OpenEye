@@ -113,5 +113,6 @@ Reads from psum buffer and applies the quantization formula:
 - Three hardware paths depending on topology:
   ``CLUSTER_COLUMNS×NUM_GLB_PSUM >= 8`` (large),
   ``CLUSTERS×NUM_GLB_PSUM >= 8`` (medium), or small
-- Advances ``psum_buffer_SP_addr_array`` through the address sequence
+- The psum PAGU (``pagu.v``) gives the address and the cluster of every read; the cluster is
+  delayed by 3 cycles until the data leaves the RAM
 - ``fsm_psum_limit`` terminates the state after all required outputs

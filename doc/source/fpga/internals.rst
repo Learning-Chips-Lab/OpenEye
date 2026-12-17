@@ -36,14 +36,12 @@ and remain stable during computation:
      - Description
    * - ``needed_cycles_reg[17:0]``
      - Total iteration count until computation complete
-   * - ``needed_x_cls_reg[1:0]``, ``needed_y_cls_reg[3:0]``
-     - Active cluster grid size
+   * - ``needed_y_cls_reg``
+     - Cluster rows per kernel
    * - ``needed_iact_cycles_reg[3:0]``
      - Iact router broadcast cycles per position
    * - ``filters_reg[5:0]``
      - Output filters per PE batch
-   * - ``iact_addr_len_reg``, ``wght_addr_len_reg``
-     - SPad address lengths
    * - ``kernel_size[3:0]``
      - Kernel spatial size
    * - ``stride_x[2:0]``
@@ -56,8 +54,6 @@ and remain stable during computation:
      - Phase-skip flags
    * - ``wght_cycles_reg[7:0]``
      - Weight streaming cycles
-   * - ``input_activations[4:0]``
-     - Activations per PE MAC cycle
    * - ``iact_size_x[SIZE_X_WIDTH-1:0]``, ``iact_size_y[SIZE_Y_WIDTH-1:0]``
      - Feature map dimensions
    * - ``iact_channels_per_pe[CHANNELS_PER_PE_WIDTH-1:0]``
@@ -99,12 +95,6 @@ Hyperparameter Registers (set by main FSM)
    * - Signal
      - Type
      - Description
-   * - ``data_mode_reg``
-     - reg
-     - Fixed-point vs. floating-point mode
-   * - ``fraction_bit_reg[4:0]``
-     - reg
-     - Fractional bit position
    * - ``padding_reg[3:0]``
      - reg
      - Zero-padding size = ``(kernel_size-1)/2``
@@ -224,27 +214,18 @@ Iact Converter Control
    * - ``iact_converter_en_cfg_reg[CC][CR]``
      - reg
      - Pulse to latch params into converter
-   * - ``iact_converter_en_store_reg[CC][CR]``
+   * - ``iact_converter_en_store_reg``
      - reg
-     - Enable one store step in converter
+     - Pulse: all converters store the activations of the next sweep
    * - ``iact_converter_en_enc_reg[CC][CR]``
      - reg
      - Enable one encode step in converter
    * - ``iact_converter_ready_w[CC][CR]``
      - wire
      - Converter has finished current batch
-   * - ``iact_converter_max_cycles[7:0]``
-     - reg
-     - Total y-line cycles including kernel overlap
    * - ``min_standing_cycles[7:0]``
      - reg
      - Minimum cycles a row must remain active
-   * - ``iact_converter_cycles[7:0]``
-     - reg
-     - Current y-position counter
-   * - ``iact_converter_params_enable``
-     - reg
-     - Gate signal for param FSM
    * - ``iact_converter_enc_enable``
      - reg
      - Gate signal for encode FSM
@@ -280,12 +261,6 @@ Iact Converter Traversal State
    * - ``fsm_row_offset[clog2(CLUSTER_ROWS+1)-1:0]``
      - reg
      - Base row offset cycling within ``needed_y_cls_reg``
-   * - ``param_array_reg[CLUSTERS-1:0]``
-     - reg
-     - Bitmask: which clusters receive a config event
-   * - ``conv_array_reg[CLUSTERS-1:0]``
-     - reg
-     - Bitmask: which clusters receive a store event
 
 Weight Buffer Control
 ----------------------
@@ -382,9 +357,9 @@ PSUM FSM State and Counters
    * - ``fsm_psum_r_q``, ``fsm_x_cl_psum_q``, ``fsm_y_cl_psum_q``
      - reg
      - One-cycle delayed versions (pipeline compensation)
-   * - ``fsm_y_cl_psum_delay1/2/3``
+   * - ``cluster_delay``
      - reg
-     - 3-stage delay chain for ``fsm_y_cl_psum`` (quantization pipeline)
+     - Cluster of the psum PAGU, delayed by 3 cycles
    * - ``psum_buffer_SP_addr_array[CC][CR][g]``
      - reg
      - Per-psum-buffer read/write address

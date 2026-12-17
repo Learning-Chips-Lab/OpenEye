@@ -105,8 +105,7 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
 | `store_in_psum` | 1 | Keep psums internally for further accumulation |
 | `needed_psum_storage_cycles_reg` | `CHANNEL_CYCLE_WIDTH` | How many PSUM buffer passes before final output |
 | `iact_channel_max_cycles` | `CHANNEL_CYCLE_WIDTH` | How many iact channel batches per spatial position |
-| `input_activations` | `$clog2(IACT_PER_PE+1)` | Number of input activations per MAC cycle |
-| `needed_x_cls_reg` / `needed_y_cls_reg` | 2/4 | Number of cluster columns/rows active |
+| `needed_y_cls_reg` | `$clog2(CLUSTER_ROWS+1)` | Number of cluster rows per kernel |
 | `fc_size_reg` | `FC_SIZE_WIDTH` | FC layer input size |
 | `add_up` | 2 | Extra overlap pixels to pad the iact width |
 | `iact_x_line_repetitions` | `SIZE_X_WIDTH` | Number of times a horizontal iact line repeats |
@@ -250,11 +249,9 @@ In `OpenEye_FPGA`, the FIFO wires are initialized but the FIFO instance is not e
 | `NUM_GLB_WGHT` | `3` | Weight GLBs per cluster (= PE rows per cluster) |
 | `NUM_GLB_PSUM` | `4` | Psum GLBs per cluster (= PE columns per cluster) |
 | `PES` | `NUM_GLB_PSUM × NUM_GLB_WGHT` | PEs per cluster |
-| `IACT_PER_PE` | `16` | Max iact words in PE scratchpad |
 | `WGHT_PER_PE` | `96` | Max weight words in PE scratchpad |
 | `PSUM_PER_PE` | `32` | Max psum words in PE scratchpad |
 | `IACT_ADDR_PER_PE` | `9` | Address words in iact address SPad |
-| `WGHT_ADDR_PER_PE` | `16` | Address words in weight address SPad |
 | `IACT_MEM_ADDR_WORDS` | `512` | IACT GLB depth (words) |
 | `PSUM_MEM_ADDR_WORDS` | `768` | PSUM GLB depth (words) |
 | `IACT_RAM_CELLS` | `32` | Number of iact double-buffer SRAM cells |
@@ -293,15 +290,30 @@ All other widths are localparams in `OpenEye_FPGA.v`, derived from these and fro
 | Localparam | Formula | Used for |
 |---|---|---|
 | `CLUSTER_COUNT_WIDTH` | `$clog2(CLUSTERS+1)` | Number of clusters, kernels per calculation |
+| `CLUSTER_SELECT_WIDTH` | `$clog2(CLUSTERS)`, at least 1 | Index of a cluster |
+| `PSUM_PAGU_WIDTH` | `CLUSTER_SELECT_WIDTH + BUFFER_WIDTH_PSUM` | Cluster and address of the psum PAGU |
 | `CHANNELS_PER_PE_WIDTH` | `$clog2(IACT_ADDR_PER_PE+1)` | Input channels per PE |
 | `FILTERS_WIDTH` | `$clog2(PSUM_PER_PE+1)` | Filters per PE |
-| `CONVERTER_CYCLE_WIDTH` | `SIZE_X_WIDTH + SIZE_Y_WIDTH` | Cycles of the iact converters |
 | `LAST_X_WIDTH`, `POS_Y_WIDTH` | `SIZE_X_WIDTH + 1`, `SIZE_Y_WIDTH + 1` | Positions including the padding |
 | `POS_X_WIDTH` | `max(SIZE_X_WIDTH, FC_SIZE_WIDTH) + 1` | Signed x position, also for dense layers |
 | `ROW_OFFSET_WIDTH` | `$clog2(CLUSTER_ROWS*NUM_GLB_WGHT+1)` | Row offset of the iact converters |
 | `CONCAT_WIDTH` | `BUFFER_WIDTH_IACT + $clog2(IACT_RAM_CELLS)` | Words of a branch in the iact buffer |
 
-### 3.6 Derived / Computed Parameters
+### 3.6 Address Generation (PAGU)
+
+`pagu.v` generates the addresses of nested loops. Level 0 is the innermost loop. Every level has a limit (number of runs minus 1) and an increment that is added to the address the level had at its last run. The number of levels is set with environment variables:
+
+| Parameter | Default | Minimum | Used for |
+|---|---|---|---|
+| `PAGU_LEVELS_IACT_READ` | `5` | `2` | Read addresses of `iact_stream_constructor`. Level 0 runs within a computation, the others step at its end |
+| `PAGU_LEVELS_IACT_WRITE` | `3` | `1` | Write addresses of `iact_stream_constructor` |
+| `PAGU_LEVELS_PSUM` | `5` | `1` | Read order of the psum buffer in `SEND_PSUM_TO_IACT` |
+
+- `dma_storage.v` has one port per PAGU for all limits (e.g. `psum_pagu_limit`) and one for all increments, level 0 in the lowest bits.
+- `pagu_registers` (`layer_parameters.py`) removes the loops that run only once (limit 0) and moves the others to the lowest levels. If more loops are left than the hardware has levels, it raises a `ValueError`.
+- The psum PAGU counts the address and the cluster at once: every entry of `psum_pagu_inc` is `{cluster, address}`. The cluster is needed when the data leaves the psum RAM, so a shift register delays it by 3 cycles (`cluster_delay` in `psum_pipeline.v`).
+
+### 3.7 Derived / Computed Parameters
 
 | Parameter | Formula | Description |
 |---|---|---|
@@ -379,17 +391,15 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | Signal | Description |
 |---|---|
 | `needed_cycles_reg[17:0]` | Total iteration count until computation complete |
-| `needed_x_cls_reg[1:0]`, `needed_y_cls_reg[3:0]` | Active cluster grid size |
+| `needed_y_cls_reg` | Cluster rows per kernel |
 | `needed_iact_cycles_reg[PE_POS_WIDTH-1:0]` | Iact router broadcast cycles per position |
 | `filters_reg[5:0]` | Output filters per PE batch |
-| `iact_addr_len_reg`, `wght_addr_len_reg` | SPad address lengths |
 | `kernel_size[3:0]` | Kernel spatial size |
 | `stride_x[STRIDE_WIDTH-1:0]` | Convolution stride in x |
 | `iact_last_x[SIZE_X_WIDTH:0]`, `iact_last_y[SIZE_Y_WIDTH:0]` | Last column / row of the iact sweep in `CONVERT_IACT`, padding included |
 | `psum_x_add_up[SIZE_X_WIDTH-1:0]` | Columns read from the psum buffer per output row; those beyond `psum_size_x` are dropped |
 | `skipIact_reg`, `skipWght_reg`, `skipPsum_reg` | Phase-skip flags |
 | `wght_cycles_reg[7:0]` | Weight streaming cycles |
-| `input_activations[4:0]` | Activations per PE MAC cycle |
 | `iact_size_x[SIZE_X_WIDTH-1:0]`, `iact_size_y[SIZE_Y_WIDTH-1:0]` | Feature map dimensions |
 | `iact_channels_per_pe[CHANNELS_PER_PE_WIDTH-1:0]` | Channels in this PE batch |
 | `iact_channel_max_cycles[CHANNEL_CYCLE_WIDTH-1:0]` | Total channel batches |
@@ -410,8 +420,6 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 
 | Signal | Type | Description |
 |---|---|---|
-| `data_mode_reg` | reg | Fixed-point vs. floating-point mode |
-| `fraction_bit_reg[4:0]` | reg | Fractional bit position |
 | `padding_reg[3:0]` | reg | Zero-padding size = `(kernel_size-1)/2` |
 | `compute_mask_reg` | reg | Bitmask of active PEs (one bit per PE per cluster) |
 
@@ -457,14 +465,11 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 |---|---|---|
 | `iact_converter_params_reg[CC][CR][CONVERTER_PARAMS_WIDTH-1:0]` | reg | Packed {row_offset, x} config per converter |
 | `iact_converter_en_cfg_reg[CC][CR]` | reg | Pulse to latch params into converter |
-| `iact_converter_en_store_reg[CC][CR]` | reg | Enable one store step in converter |
+| `iact_converter_en_store_reg` | reg | Pulse: all converters store the activations of the next sweep |
 | `iact_converter_en_enc_reg[CC][CR]` | reg | Enable one encode step in converter |
 | `iact_converter_ready_w[CC][CR]` | wire | Converter has finished current batch |
-| `iact_converter_max_cycles[CONVERTER_CYCLE_WIDTH-1:0]` | reg | Total y-line cycles including kernel overlap |
 | `min_standing_cycles[7:0]` | reg | Minimum cycles a row must remain active |
-| `iact_converter_cycles[7:0]` | reg | Current y-position counter |
-| `iact_converter_params_enable` | reg | Gate signal for param FSM |
-| `iact_converter_enc_enable` | reg | Gate signal for encode FSM |
+| `iact_converter_enc_enable` | reg | High for one cycle when the sweep in `CONVERT_IACT` starts |
 | `converters_ready` | reg | AND of all `iact_converter_ready_w` outputs |
 
 ### 5.8 Iact Converter Traversal State
@@ -477,8 +482,6 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `iact_converter_x[SIZE_X_WIDTH-1:0]` | reg | X start coordinate for the current converter config |
 | `fsm_row[clog2(CLUSTER_ROWS+1)-1:0]` | reg | Target cluster row for the current param write |
 | `fsm_row_offset[clog2(CLUSTER_ROWS+1)-1:0]` | reg | Base row offset cycling within `needed_y_cls_reg` |
-| `param_array_reg[CLUSTERS-1:0]` | reg | Bitmask: which clusters receive a config event |
-| `conv_array_reg[CLUSTERS-1:0]` | reg | Bitmask: which clusters receive a store event |
 
 ### 5.9 Weight Buffer Control
 
@@ -515,7 +518,7 @@ These wires connect to outputs of the `dma_storage` module. They are set once pe
 | `fsm_y_cl_psum[clog2(CLUSTER_ROWS+1)-1:0]` | reg | Current output cluster row |
 | `fsm_psum_r[clog2(NUM_GLB_PSUM)-1:0]` | reg | Current output GLB index |
 | `fsm_psum_r_q`, `fsm_x_cl_psum_q`, `fsm_y_cl_psum_q` | reg | One-cycle delayed versions (pipeline compensation) |
-| `fsm_y_cl_psum_delay1/2/3` | reg | 3-stage delay chain for `fsm_y_cl_psum` (quantization pipeline) |
+| `cluster_delay` | reg | Cluster of the psum PAGU, delayed by 3 cycles |
 | `psum_buffer_SP_addr_array[CC][CR][g]` | reg | Per-psum-buffer read/write address |
 | `psum_buffer_SP_addr_storage` | reg | Base address for the next psum output page |
 | `psum_buffer_SP_en_r/w` | reg | Per-buffer read/write enable |
@@ -643,10 +646,8 @@ Loads raw input activation pixels into the 32-cell double-buffer. Actions per en
 
 #### `GET_WGHT` (4)
 Loads weight data into `wght_buffer_SP`. The DMA provides pairs of 24-bit weight rows (two rows per 64-bit DMA word). Actions per enabled DMA word:
-- Set `iact_converter_max_cycles`: `iact_size_y + kernel_size - 1` (or `/2` for single-channel, `2` for FC)
 - Set `min_standing_cycles`
 - Collect the DMA words in `wght_buffer_data_w`; write one RAM word when it is complete
-- Compute `wght_cnt` = (wght_cycles × input_activations × ⌈filters/PARALLEL_MACS⌉) − 1
 - **Exit:** When all weight words written → `GET_BIAS` (or `GET_QUANTIZE` if `skipPsum_reg`)
 
 #### `GET_BIAS` (5)
@@ -673,9 +674,7 @@ Waits for all `iact_stream_constructor` instances to be ready. Polls `converters
 
 #### `CONVERT_IACT` (9)
 Drives the iact stream constructors through all y-line cycles, coordinate updates, and channel batches. Each cycle:
-- Increments `iact_converter_cycles` (y-line counter)
-- When y-line counter wraps: increments `iact_channels_counter`
-- On `iact_buffer_next_addr` event: triggers `iact_converter_enc_enable` and `iact_converter_params_enable`
+- Steps through the columns, rows and channel pairs of the feature map and sends one channel pair to all converters
 - **Exit:** When all channel batches done → `WAIT_CYCLE`
 
 #### `WAIT_CYCLE` (10)
@@ -751,7 +750,7 @@ A separate FSM manages the partial-sum pipeline from compute-trigger through out
   `quantized = (quant_mant[f] * (psum + quant_offset[f])) >>> quant_exp[f]`
 - Stores 8 quantized bytes into `quantized_value_reg[0..7]`
 - Three hardware paths depending on topology: `CLUSTER_COLUMNS×NUM_GLB_PSUM >= 8` (large), `CLUSTERS×NUM_GLB_PSUM >= 8` (medium), or small
-- Advances `psum_buffer_SP_addr_array` through the address sequence
+- The psum PAGU (see 3.6) gives the address and the cluster of every read
 - `fsm_psum_limit` terminates the state after all required outputs
 
 ---
@@ -782,18 +781,14 @@ Manages the iteration counters used in `WAIT_FOR_RESULTS` / `RECEIVE_PSUMS_TO_IA
 Distributes spatial parameters to each `iact_stream_constructor`:
 - Computes `iact_converter_x` by iterating over all cluster columns, rows, kernel indices, and y-lines
 - On each iteration: writes the params word `{row_offset[ROW_OFFSET_WIDTH-1:0], x[SIZE_X_WIDTH-1:0]}` to `iact_converter_params_reg[col][row]` and pulses `iact_converter_en_cfg_reg`
-- Manages `param_array_reg` bitmask to select which clusters get updated
-- During `GET_WGHT` or `GET_IACT`: sweeps over all clusters; during `CONVERT_IACT`: updates in lock-step with the encoding loop
+- Runs once per layer, during `GET_WGHT` or `GET_IACT`
 
 ---
 
 ### Process 4: Iact Converter Store Enable (`lines 797–848`)
 **Trigger:** `posedge clk_i, negedge rst_n`
 
-Controls `iact_converter_en_store_reg` and `conv_array_reg`:
-- `conv_array_reg` = bitmask of converters to activate for storing; initialized to `start_param_array` in `GET_ROUTER_CONFIG`
-- When `iact_converter_enc_enable` is asserted: enables all converters whose bit in `conv_array_reg` is set and advances the bitmask (circular shift for FC mode)
-- For FC layers: `conv_array_reg` rotates left by 2 each cycle
+Pulses `iact_converter_en_store_reg` one cycle after `iact_converter_enc_enable`. All converters start at the same time, each one stores its own part of the sweep.
 
 ---
 
@@ -940,16 +935,6 @@ psum_buffer_SP.data_o        ──► psum_buffer_SP_data_r
                               ──► quantized_value_reg[0..7]
                               ──► buffer_SP_data_w_reg  (iact double-buffer write)
 ```
-
-### 10.6 `start_param_array` Computation
-
-```verilog
-start_param_array = (1 << N) - 1
-where N = ((kernels_per_calc × y_lines_per_calc × ((iact_size_x-1+NUM_GLB_PSUM)/NUM_GLB_PSUM) × NUM_GLB_PSUM)
-           + NUM_GLB_PSUM - 1) / NUM_GLB_PSUM
-```
-
-This is the number of clusters that need to receive activation data for one spatial tile. The initial value of `param_array_reg` is set to this and then shifted/rotated as tiles progress.
 
 ---
 

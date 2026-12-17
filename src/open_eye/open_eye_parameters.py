@@ -300,6 +300,18 @@ class OpenEyeParameters(object):
         }.items():
             setattr(self, name, int(os.getenv(name) or default))
 
+        # === NESTED LOOPS OF THE PAGUS ===
+        # A layer that needs more loops raises an error (see pagu_registers in layer_parameters.py).
+        for name, default, minimum in (
+            ("PAGU_LEVELS_IACT_READ", 5, 2),    # Level 0 is the loop within a computation
+            ("PAGU_LEVELS_IACT_WRITE", 3, 1),
+            ("PAGU_LEVELS_PSUM", 5, 1),
+        ):
+            levels = int(os.getenv(name) or default)
+            if levels < minimum:
+                raise ValueError(f"{name} = {levels}: at least {minimum} needed")
+            setattr(self, name, levels)
+
         try:
             self.USE_DSP = int(os.getenv("USE_DSP"))
         except:

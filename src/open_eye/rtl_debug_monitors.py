@@ -26,7 +26,6 @@ iact_handoff_counts = {"enable": {}, "handshake": {}, "choose": {}, "cycles": 0}
 cluster_iact_counts = {}
 pe_iact_counts = {}
 converter_store_counts = {}
-conv_array_seen = {}
 psum_stream_counts = {}
 
 
@@ -304,56 +303,18 @@ async def monitor_cluster_iact(ptp, dut, oep):
 
 
 async def monitor_converter_store(ptp, dut, oep):
-    """Count the store-enable pulses each iact converter receives."""
-    for cx in range(oep.Clusters_X):
-        for cy in range(oep.Clusters_Y):
-            converter_store_counts[(cx, cy)] = 0
+    """Count the store-enable pulses of the iact converters (all converters get the same one)."""
+    converter_store_counts["en_store"] = 0
     while True:
         await Timer(ptp.clk_cycle, unit=ptp.clk_cycle_unit)
-        try:
-            val = int(dut.conv_array_reg.value)
-            conv_array_seen[val] = conv_array_seen.get(val, 0) + 1
-        except Exception:
-            pass
-        try:
-            enc = int(dut.iact_converter_enc_enable.value)
-            arr = int(dut.conv_array_reg.value)
-            cyc = int(dut.iact_converter_cycles.value)
-            mx = int(dut.iact_converter_max_cycles.value)
-        except Exception:
-            continue
-        converter_store_counts["enc_enable_cycles"] = converter_store_counts.get("enc_enable_cycles", 0) + (
-            1 if enc else 0
-        )
-        converter_store_counts["cycles_max"] = max(converter_store_counts.get("cycles_max", 0), cyc)
-        converter_store_counts["max_cycles"] = mx
-        if not enc or mx == 0 or cyc > mx - 1:
-            continue
-        for cx in range(oep.Clusters_X):
-            for cy in range(oep.Clusters_Y):
-                if (arr >> (cx + cy * oep.Clusters_X)) & 1:
-                    converter_store_counts[(cx, cy)] += 1
+        if dut.iact_converter_en_store_reg.value == 1:
+            converter_store_counts["en_store"] += 1
 
 
 def report_converter_store():
-    """Log the per-converter store-enable counts and the conv_array_reg values."""
-    if not converter_store_counts:
-        return
-    logger.error("iact converter store-enable pulses per cluster (reconstructed):")
-    for key in sorted(k for k in converter_store_counts if isinstance(k, tuple)):
-        logger.error("  cluster(col=%d,row=%d): en_store=%d", key[0], key[1], converter_store_counts[key])
-    logger.error(
-        "  enc_enable high for %d cycles; iact_converter_cycles reached %d, limit max_cycles=%d",
-        converter_store_counts.get("enc_enable_cycles", 0),
-        converter_store_counts.get("cycles_max", 0),
-        converter_store_counts.get("max_cycles", 0),
-    )
-    if conv_array_seen:
-        top = sorted(conv_array_seen.items(), key=lambda kv: -kv[1])[:8]
-        logger.error(
-            "  conv_array_reg values (value: cycles): %s",
-            ", ".join("0x%x: %d" % (v, n) for v, n in top),
-        )
+    """Log the number of store-enable pulses, one per layer transmission."""
+    if converter_store_counts:
+        logger.error("iact converter store-enable pulses: %d", converter_store_counts["en_store"])
 
 
 async def monitor_pe_iact(ptp, dut, oep, pe_col=0):
@@ -696,7 +657,7 @@ async def trace_conv_writeback(ptp, dut, max_lines=160):
             "filter=%s mant=%s shift=%s offset=%s quant=%s wen=%s wdata=%s",
             state,
             value(pp.fsm_psum_cycle),
-            value(pp.psum_cluster_select),
+            value(pp.cluster_select),
             words(pp.psum_buffer_addr, int(dut.BUFFER_WIDTH_PSUM.value)),
             words(pp.psum_buffer_data_r, len(pp.pre_quantized_value[0])),
             [value(pp.pre_quantized_value[i]) for i in range(len(pp.pre_quantized_value))],
@@ -1246,7 +1207,6 @@ async def dump_convert_iact_limits(ptp, dut, oep):
     names = (
         "iact_glb_writing_cycles",
         "iact_channel_max_cycles",
-        "iact_converter_max_cycles",
         "iact_x_add_up",
         "iact_size_x",
         "iact_size_y",

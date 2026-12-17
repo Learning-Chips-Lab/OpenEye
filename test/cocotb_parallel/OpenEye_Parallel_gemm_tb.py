@@ -47,23 +47,15 @@ async def _apply_reset(dut):
     # Drive all control inputs to benign defaults
     dut.compute_i.value = 0
     dut.status_reg_enable_i.value = 0
-    dut.data_mode_i.value = 0
     dut.gemm_mode_i.value = 0
     dut.raw_wght_i.value = 0
-    dut.fraction_bit_i.value = 0
     dut.needed_cycles_i.value = 0
-    dut.needed_x_cls_i.value = 0
     dut.needed_y_cls_i.value = 0
     dut.needed_iact_cycles_i.value = 0
     dut.filters_i.value = 0
-    dut.iact_size_x_i.value = 0
-    dut.wght_addr_len_i.value = 0
     dut.bano_cluster_mode_i.value = 0
     dut.af_cluster_mode_i.value = 0
-    dut.pooling_cluster_mode_i.value = 0
     dut.delay_psum_glb_i.value = 0
-    dut.input_activations_i.value = 0
-    dut.kernel_per_pe_cluster_i.value = 0
     dut.kernel_size_y_i.value = 0
     dut.compute_mask_i.value = 0
     dut.iact_choose_i.value = 0

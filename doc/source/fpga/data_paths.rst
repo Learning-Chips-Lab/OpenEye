@@ -73,16 +73,3 @@ Partial Sum Path (OpenEye_Parallel → psum_buffer_SP → host / iact buffer)
                 q = (quant_mant[f] × (p + quant_offset[f])) >>> quant_exp[f]
                                ──► quantized_value_reg[0..7]
                                ──► buffer_SP_data_w_reg  (iact double-buffer write)
-
-``start_param_array`` Computation
------------------------------------
-
-.. code-block:: verilog
-
-   start_param_array = (1 << N) - 1
-   where N = ((kernels_per_calc × y_lines_per_calc × ((iact_size_x-1+NUM_GLB_PSUM)/NUM_GLB_PSUM) × NUM_GLB_PSUM)
-              + NUM_GLB_PSUM - 1) / NUM_GLB_PSUM
-
-This is the number of clusters that need to receive activation data for one spatial tile.
-The initial value of ``param_array_reg`` is set to this and then shifted/rotated as tiles
-progress.

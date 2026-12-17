@@ -38,22 +38,15 @@ Distributes spatial parameters to each ``iact_stream_constructor``:
   over all cluster columns, rows, kernel indices, and y-lines
 - On each iteration: writes a 12-bit params word ``{row_offset[3:0], x[7:0]}`` to
   ``iact_converter_params_reg[col][row]`` and pulses ``iact_converter_en_cfg_reg``
-- Manages ``param_array_reg`` bitmask to select which clusters get updated
-- During ``GET_WGHT`` or ``GET_IACT``: sweeps over all clusters; during
-  ``CONVERT_IACT``: updates in lock-step with the encoding loop
+- Runs once per layer, during ``GET_WGHT`` or ``GET_IACT``
 
 Process 4: Iact Converter Store Enable (lines 797–848)
 -------------------------------------------------------
 
 **Trigger:** ``posedge clk_i, negedge rst_n``
 
-Controls ``iact_converter_en_store_reg`` and ``conv_array_reg``:
-
-- ``conv_array_reg`` = bitmask of converters to activate for storing; initialized to
-  ``start_param_array`` in ``GET_ROUTER_CONFIG``
-- When ``iact_converter_enc_enable`` is asserted: enables all converters whose bit in
-  ``conv_array_reg`` is set and advances the bitmask (circular shift for FC mode)
-- For FC layers: ``conv_array_reg`` rotates left by 2 each cycle
+Pulses ``iact_converter_en_store_reg`` one cycle after ``iact_converter_enc_enable``. All
+converters start at the same time, each one stores its own part of the sweep.
 
 Process 5: Data-Flow to OpenEye_Parallel (lines 851–996)
 ----------------------------------------------------------

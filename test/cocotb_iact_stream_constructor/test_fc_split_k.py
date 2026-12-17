@@ -21,7 +21,7 @@ def test_fc_split_k(cluster_rows, channels, gaps, banks, pe_rows):
         cocotb_test.simulator.run(
             simulator='icarus',
             verilog_sources=[os.path.join(hdl_dir, name) for name in
-                             ('iact_stream_constructor.v', 'RAM_SP.v', 'RAM_SP_generic.v')],
+                             ('iact_stream_constructor.v', 'pagu.v', 'RAM_SP.v', 'RAM_SP_generic.v')],
             toplevel='iact_stream_constructor', module='fc_split_k_tb',
             python_search=[os.path.dirname(__file__)],
             sim_build=os.path.join(test_dir, '.temp',

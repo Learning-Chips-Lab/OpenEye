@@ -114,11 +114,8 @@ GET_WGHT (4)
 Loads weight data into ``wght_buffer_SP``. The DMA provides pairs of 24-bit weight rows
 (two rows per 64-bit DMA word). Actions per enabled DMA word:
 
-- Set ``iact_converter_max_cycles``: ``iact_size_y + kernel_size - 1`` (or ``/2`` for
-  single-channel, ``2`` for FC)
 - Set ``min_standing_cycles``
 - Collect the DMA words in ``wght_buffer_data_w``; write one RAM word when it is complete
-- Compute ``wght_cnt`` = (wght_cycles × input_activations × ⌈filters/PARALLEL_MACS⌉) − 1
 - **Exit:** When all weight words written → ``GET_BIAS`` (or ``GET_QUANTIZE`` if
   ``skipPsum_reg``)
 
@@ -167,10 +164,8 @@ CONVERT_IACT (9)
 Drives the iact stream constructors through all y-line cycles, coordinate updates, and
 channel batches. Each cycle:
 
-- Increments ``iact_converter_cycles`` (y-line counter)
-- When y-line counter wraps: increments ``iact_channels_counter``
-- On ``iact_buffer_next_addr`` event: triggers ``iact_converter_enc_enable`` and
-  ``iact_converter_params_enable``
+- Steps through the columns, rows and channel pairs of the feature map and sends one channel
+  pair to all converters
 - **Exit:** When all channel batches done → ``WAIT_CYCLE``
 
 WAIT_CYCLE (10)

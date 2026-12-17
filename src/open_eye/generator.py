@@ -60,9 +60,12 @@ def layout_registers(regmap_yaml_path):
     A register whose enable expression is 0 takes no bits in the stream.
     dma_storage.v keeps its output port in full width and drives it with 0.
 
+    A register with a count field holds that many values of the given width.
+
     Returns (registers, transmissions, dma_bitwidth), where registers is a
-    list of {name, width, enabled, off_value, pos} entries (pos is the first
-    bit in the stream) and transmissions the number of DMA words. off_value is
+    list of {name, width, count, value_width, enabled, off_value, pos} entries
+    (width is the width of the whole register, count is None for a register
+    with a single value, pos is the first bit in the stream) and transmissions the number of DMA words. off_value is
     the value the hardware uses instead if the register is disabled. This is the single definition
     of the status-word layout: the regmap files written below and the
     TRANSMISSIONS count in parameters_FPGA.vh (vh_file_creator) must both come
@@ -103,11 +106,15 @@ def layout_registers(regmap_yaml_path):
     layout = []
     bitpos = 0
     for reg in registers:
-        width = eval_width(reg["width"], comb_ctx)
+        value_width = eval_width(reg["width"], comb_ctx)
+        count = eval_width(reg["count"], comb_ctx) if "count" in reg else None
+        width = value_width * (count or 1)
         enabled = eval_enable(reg.get("enable", 1), comb_ctx)
         layout.append({
             "name": reg["name"],
             "width": width,
+            "count": count,
+            "value_width": value_width,
             "enabled": enabled,
             "off_value": int(reg.get("off_value", 0)),
             "pos": bitpos,
@@ -132,11 +139,30 @@ def _default_regmap_dir():
         os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "test", "cocotb_fpga"))
 
 
+def _join_values(reg, values):
+    """Bits of a register with several values; too many values raise a ValueError."""
+    if len(values) > reg["count"]:
+        raise ValueError(
+            "pack_registers: %s has %d values, but this hardware configuration has room for %d "
+            "(see count in regmap.yaml)." % (reg["name"], len(values), reg["count"])
+        )
+    mask = (1 << reg["value_width"]) - 1
+    return sum((int(value) & mask) << (i * reg["value_width"]) for i, value in enumerate(values))
+
+
+def _split_values(reg, bits):
+    """Inverse of _join_values."""
+    mask = (1 << reg["value_width"]) - 1
+    return [(bits >> (i * reg["value_width"])) & mask for i in range(reg["count"])]
+
+
 def pack_registers(values, regmap_yaml_path=None):
     """Pack the register values into the DMA words of the parameter stream.
 
     A disabled register is not sent. A value that the hardware cannot use
     without it raises a ValueError (0 always means "feature not used").
+    A register with several values (count in regmap.yaml) takes a list, missing
+    values at its end are 0.
     """
     registers, transmissions, dma_bitwidth = layout_registers(regmap_yaml_path or _default_regmap_dir())
     unknown = sorted(set(values) - {reg["name"] for reg in registers})
@@ -147,7 +173,10 @@ def pack_registers(values, regmap_yaml_path=None):
         )
     stream = 0
     for reg in registers:
-        value = int(values.get(reg["name"], 0))
+        if reg["count"] is None:
+            value = int(values.get(reg["name"], 0))
+        else:
+            value = _join_values(reg, values.get(reg["name"], []))
         if not reg["enabled"]:
             if value not in (0, reg["off_value"]):
                 raise ValueError(
@@ -164,8 +193,11 @@ def unpack_registers(words, regmap_yaml_path=None):
     """Inverse of pack_registers; disabled registers are 0, like the ports of dma_storage.v."""
     registers, transmissions, dma_bitwidth = layout_registers(regmap_yaml_path or _default_regmap_dir())
     stream = sum(int(words[i]) << (i * dma_bitwidth) for i in range(transmissions))
-    return {reg["name"]: (stream >> reg["pos"]) & ((1 << reg["width"]) - 1) if reg["enabled"] else 0
-            for reg in registers}
+    values = {}
+    for reg in registers:
+        bits = (stream >> reg["pos"]) & ((1 << reg["width"]) - 1) if reg["enabled"] else 0
+        values[reg["name"]] = bits if reg["count"] is None else _split_values(reg, bits)
+    return values
 
 
 def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v_path=None, output_py_path=None):
@@ -216,20 +248,29 @@ def create_regmap_params_vh_file(regmap_yaml_path, output_vh_path=None, output_v
         pf.write(f"TRANSMISSIONS = {num_transmissions}\n\n")
         pf.write("REGISTERS = [\n")
         for reg in (r for r in registers if r["enabled"]):
-            pf.write(f"    {{'name': '{reg['name']}', 'width': {reg['width']}, 'pos': {reg['pos']}}},\n")
+            pf.write(f"    {{'name': '{reg['name']}', 'width': {reg['width']}, 'pos': {reg['pos']}, "
+                     f"'count': {reg['count']}, 'value_width': {reg['value_width']}}},\n")
         pf.write("]\n\n")
 
         pf.write("def pack_registers(values):\n")
         pf.write("    stream = 0\n")
         pf.write("    for reg in REGISTERS:\n")
-        pf.write("        mask = (1 << reg['width']) - 1\n")
-        pf.write("        stream |= (values.get(reg['name'], 0) & mask) << reg['pos']\n")
+        pf.write("        entry = values.get(reg['name'], 0 if reg['count'] is None else [])\n")
+        pf.write("        entry = [entry] if reg['count'] is None else entry[:reg['count']]\n")
+        pf.write("        mask = (1 << reg['value_width']) - 1\n")
+        pf.write("        for i, value in enumerate(entry):\n")
+        pf.write("            stream |= (value & mask) << (reg['pos'] + i * reg['value_width'])\n")
         pf.write("    word_mask = (1 << DMA_BITWIDTH) - 1\n")
         pf.write("    return [(stream >> (i * DMA_BITWIDTH)) & word_mask for i in range(TRANSMISSIONS)]\n\n")
 
         pf.write("def unpack_registers(words):\n")
         pf.write("    stream = sum(words[i] << (i * DMA_BITWIDTH) for i in range(TRANSMISSIONS))\n")
-        pf.write("    return {reg['name']: (stream >> reg['pos']) & ((1 << reg['width']) - 1) for reg in REGISTERS}\n")
+        pf.write("    values = {}\n")
+        pf.write("    for reg in REGISTERS:\n")
+        pf.write("        mask = (1 << reg['value_width']) - 1\n")
+        pf.write("        entry = [(stream >> (reg['pos'] + i * reg['value_width'])) & mask for i in range(reg['count'] or 1)]\n")
+        pf.write("        values[reg['name']] = entry[0] if reg['count'] is None else entry\n")
+        pf.write("    return values\n")
 
     print(f"[OK] Python pack/unpack written to {PYTHON_OUT}.")
 

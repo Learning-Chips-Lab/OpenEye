@@ -23,10 +23,8 @@ async def split_k_pairs(dut):
                  'needed_iact_router_cycles_i', 'wght_size_x_i', 'stride_x_i',
                  'needed_iact_buffer_words_i', 'iact_words_per_compute'):
         getattr(dut, name).value = 0
-    for prefix, count in (('rd_loop_limit_', 5), ('rd_addr_inc_', 5),
-                          ('wr_loop_limit_', 3), ('wr_addr_inc_', 3)):
-        for i in range(count):
-            getattr(dut, prefix + str(i)).value = 0
+    for name in ('rd_loop_limit', 'rd_addr_inc', 'wr_loop_limit', 'wr_addr_inc'):
+        getattr(dut, name).value = 0
     dut.fully_connected_i.value = 1
     dut.iact_channels_per_pe_i.value = channels
     dut.iact_ready_i.value = (1 << banks) - 1

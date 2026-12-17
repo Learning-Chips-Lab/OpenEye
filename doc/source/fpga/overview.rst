@@ -179,12 +179,9 @@ Key output registers decoded from the first 4 DMA words (word 0–3):
    * - ``iact_channel_max_cycles``
      - 8
      - How many iact channel batches per spatial position
-   * - ``input_activations``
-     - 5
-     - Number of input activations per MAC cycle
-   * - ``needed_x_cls_reg`` / ``needed_y_cls_reg``
-     - 2/4
-     - Number of cluster columns/rows active
+   * - ``needed_y_cls_reg``
+     - ``$clog2(CLUSTER_ROWS+1)``
+     - Number of cluster rows per kernel
    * - ``fc_size_reg``
      - ``FC_SIZE_WIDTH``
      - FC layer input size

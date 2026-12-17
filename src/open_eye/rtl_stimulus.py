@@ -53,21 +53,14 @@ async def reset_all_signals(ptp, dut, serial):
         cocotb.start_soon(set_input(ptp, dut.psum_enable_i, 0))
         cocotb.start_soon(set_input(ptp, dut.psum_ready_i, 0))
         cocotb.start_soon(set_input(ptp, dut.status_reg_enable_i, 0))
-        cocotb.start_soon(set_input(ptp, dut.data_mode_i, 0))
-        cocotb.start_soon(set_input(ptp, dut.fraction_bit_i, 0))
         cocotb.start_soon(set_input(ptp, dut.needed_cycles_i, 0))
-        cocotb.start_soon(set_input(ptp, dut.needed_x_cls_i, 0))
         cocotb.start_soon(set_input(ptp, dut.needed_y_cls_i, 0))
         cocotb.start_soon(set_input(ptp, dut.needed_iact_cycles_i, 0))
         cocotb.start_soon(set_input(ptp, dut.filters_i, 0))
-        cocotb.start_soon(set_input(ptp, dut.wght_addr_len_i, 0))
         cocotb.start_soon(set_input(ptp, dut.bano_cluster_mode_i, 0))
         cocotb.start_soon(set_input(ptp, dut.af_cluster_mode_i, 0))
-        cocotb.start_soon(set_input(ptp, dut.pooling_cluster_mode_i, 0))
-        cocotb.start_soon(set_input(ptp, dut.input_activations_i, 0))
         cocotb.start_soon(set_input(ptp, dut.iact_write_addr_t_i, 0))
         cocotb.start_soon(set_input(ptp, dut.iact_write_data_t_i, 0))
-        cocotb.start_soon(set_input(ptp, dut.kernel_per_pe_cluster_i, 0))
         cocotb.start_soon(set_input(ptp, dut.compute_mask_i, 0))
         cocotb.start_soon(set_input(ptp, dut.router_mode_iact_i, 0))
         cocotb.start_soon(set_input(ptp, dut.router_mode_wght_i, 0))
@@ -94,7 +87,6 @@ async def send_stream(ptp, dut, stream, oep, lp, layer_repetition):
         sdict = strdic.status_dict
 
         cocotb.start_soon(set_input(ptp, dut.status_reg_enable_i, 1))
-        cocotb.start_soon(set_input(ptp, dut.data_mode_i, status_sec[sdict["data_mode"]]))
 
         if hasattr(dut, "gemm_mode_i"):
             gemm_mode_value = status_sec[sdict["gemm_mode"]]
@@ -105,25 +97,19 @@ async def send_stream(ptp, dut, stream, oep, lp, layer_repetition):
         if hasattr(dut, "raw_wght_i"):
             raw_wght_value = 1 if (getattr(lp, "fully_connected", 0) or getattr(lp, "gemm_mode", 0)) else 0
             cocotb.start_soon(set_input(ptp, dut.raw_wght_i, raw_wght_value))
-        cocotb.start_soon(set_input(ptp, dut.fraction_bit_i, status_sec[sdict["realfactor"]]))
 
         cocotb.start_soon(set_input(ptp, dut.needed_cycles_i, status_sec[sdict["needed_refreshes"]]))
-        cocotb.start_soon(set_input(ptp, dut.needed_x_cls_i, status_sec[sdict["used_X_cluster"]]))
         cocotb.start_soon(set_input(ptp, dut.needed_y_cls_i, status_sec[sdict["used_Y_cluster"]]))
         cocotb.start_soon(set_input(ptp, dut.needed_iact_cycles_i, status_sec[sdict["needed_Iact_writes"]]))
 
         cocotb.start_soon(set_input(ptp, dut.filters_i, status_sec[sdict["used_psum_per_PE"]]))
-        cocotb.start_soon(set_input(ptp, dut.wght_addr_len_i, status_sec[sdict["used_wght_addr_per_PE"]]))
 
         cocotb.start_soon(set_input(ptp, dut.bano_cluster_mode_i, 0))
         cocotb.start_soon(set_input(ptp, dut.af_cluster_mode_i, status_sec[sdict["autofunction"]]))
-        cocotb.start_soon(set_input(ptp, dut.pooling_cluster_mode_i, status_sec[sdict["poolingmode"]]))
         cocotb.start_soon(set_input(ptp, dut.delay_psum_glb_i, status_sec[sdict["psum_delay"]]))
 
-        cocotb.start_soon(set_input(ptp, dut.input_activations_i, status_sec[sdict["used_iact_per_PE"]]))
         cocotb.start_soon(set_input(ptp, dut.iact_write_addr_t_i, status_sec[sdict["iact_addr_len"]]))
         cocotb.start_soon(set_input(ptp, dut.iact_write_data_t_i, status_sec[sdict["iact_data_len"]]))
-        cocotb.start_soon(set_input(ptp, dut.kernel_per_pe_cluster_i, status_sec[sdict["kernel_per_pe_cluster"]]))
 
         await Timer(ptp.clk_cycle, unit=ptp.clk_cycle_unit)
         cocotb.start_soon(set_input(ptp, dut.compute_mask_i, status_sec[sdict["usePEs"]]))

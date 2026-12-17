@@ -110,13 +110,8 @@
 //
 //  enable_i           - When 1: module processes one sub-word per clock.
 //                       When 0: module is idle; on the cycle immediately after
-//                       enable_i falls (enable_delay_reg == 1) the final
-//                       first_spad_words_o value is latched.
-//
-//  first_spad_words_o[$clog2(FIRST_SPAD_ADDR+1)-1:0]
-//                     - Number of valid entries written to the first SPAD.
-//                       Updated on the falling edge of enable_i (one cycle
-//                       after the last write) to first_spad_addr_o + 1.
+//                       enable_i falls (enable_delay_reg == 1) the last
+//                       entry of the first SPAD is written.
 //
 //  first_spad_max_i[$clog2(FIRST_SPAD_ADDR)-1:0]
 //                     - Maximum number of non-zero values per first-SPAD entry.
@@ -177,7 +172,6 @@ module data_pipeline_iact #(
     input      [                DATA_WIDTH-1 : 0] data_i,
     input                                         enable_i,
 
-    output reg [ $clog2(FIRST_SPAD_ADDR+1)-1 : 0] first_spad_words_o,
     input      [   $clog2(FIRST_SPAD_ADDR)-1 : 0] first_spad_max_i,
     output reg [$clog2(SECOND_SPAD_ADDR+1)-1 : 0] second_spad_words_o,
 
@@ -243,8 +237,8 @@ module data_pipeline_iact #(
       {{(FIRST_SPAD_DATA-OVERHEAD_REG_WIDTH){1'b0}}, overhead_reg};
 
   // enable_delay_reg: one-cycle delayed copy of enable_i.
-  //   Used to detect the falling edge of enable_i so first_spad_words_o can
-  //   be committed on the cycle after the last data word.
+  //   Used to detect the falling edge of enable_i so the last entry of the
+  //   first SPAD is written on the cycle after the last data word.
   reg                                      enable_delay_reg;
 
   // payload_reg: the SECOND_PAYLOAD_WIDTH-bit activation byte being staged
@@ -306,7 +300,6 @@ module data_pipeline_iact #(
       // Asynchronous Reset
       // Clears all outputs and internal state unconditionally.
       // -----------------------------------------------------------------------
-      first_spad_words_o         <= 0;
       second_spad_words_o        <= 0;
       first_spad_data_o          <= 0;
       first_spad_addr_o          <= 0;
@@ -445,15 +438,11 @@ module data_pipeline_iact #(
         // ---------------------------------------------------------------------
         // Idle: enable_i == 0.
         // On the first idle cycle after an active burst (enable_delay_reg == 1),
-        // commit the final first_spad_words_o value and assert first_spad_en_o
-        // for one cycle so the SPAD latches the last address count.
-        //
-        // first_spad_words_o = first_spad_addr_o + 1
-        //   (total number of first-SPAD entries written in this burst).
+        // assert first_spad_en_o for one cycle so the SPAD latches the last
+        // address count.
         // ---------------------------------------------------------------------
         if (enable_delay_reg == 1) begin
           first_spad_en_o    <= 1;
-          first_spad_words_o <= first_spad_addr_o + 1;
         end
       end
 
@@ -462,10 +451,6 @@ module data_pipeline_iact #(
         // Synchronous per-computation clear (compute_i pulse).
         // Resets all SPAD-facing signals and internal data/address state
         // in preparation for the next iact delivery batch.
-        //
-        // Does NOT clear first_spad_words_o or second_spad_words_o here;
-        // second_spad_words_o is cleared on the next enable_i cycle via
-        // compute_sent; first_spad_words_o is updated at enable_i falling edge.
         //
         // ---------------------------------------------------------------------
         first_spad_en_o            <= 0;
@@ -488,7 +473,6 @@ module data_pipeline_iact #(
         first_spad_en_o    <= 0;
         first_spad_data_o  <= 0;
         first_spad_addr_o  <= 0;
-        first_spad_words_o <= 0;
       end
     end
   end

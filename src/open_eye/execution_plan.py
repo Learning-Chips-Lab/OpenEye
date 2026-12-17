@@ -338,8 +338,6 @@ def _log_layer_summaries(layer_parameters):
             "diff_iact_layer",
             "needed_wght_cycles",
             "iact_repetitions_per_write",
-            "iact_converter_max_cycles",
-            "buffer_cycles_for_x_iact",
             "used_Y_cluster",
             "y_lines_per_calculation",
             "different_kernels_per_calculation",

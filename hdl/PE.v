@@ -666,7 +666,6 @@ module PE #(
   reg  [   WGHT_DATA_ADDR_BITWIDTH-1:0] wght_data_vec;         // Weight data SPad address
 
   // Word counters from data pipeline modules (indicating amount of valid data loaded)
-  wire [  $clog2(IACT_ADDR_ADDR+1)-1:0] first_spad_words_iact_S;// # of words in iact addr SPad, in Eyeriss-Paper referenced as S
   wire [  $clog2(IACT_DATA_ADDR+1)-1:0] second_spad_words_iact; // # of words in iact data SPad
   wire [ $clog2(WGHT_ADDR_ADDR+1)-1: 0] first_spad_words_wght;  // # of words in wght addr SPad
   wire [ WGHT_DATA_ADDR_BITWIDTH-1 : 0] second_spad_words_wght; // # of words in wght data SPad
@@ -2280,7 +2279,6 @@ module PE #(
       .data_i                    (mux_iact_a_o_w),
       .enable_i                  (mux_iact_b_o_w),
 
-      .first_spad_words_o        (first_spad_words_iact_S),
       .first_spad_max_i          (channel_reg_C0),
       .second_spad_words_o       (second_spad_words_iact),
 

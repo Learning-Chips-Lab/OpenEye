@@ -31,7 +31,7 @@ Each neural network layer requires approximately 40 configuration parameters to 
      - ``iact_channels_per_pe``, ``fc_size_reg``, ``iact_size_x``, ``iact_size_y``
    * - Advanced Control
      - 17
-     - ``store_in_psum``, ``max_pooling``, ``filters_reg``, ``needed_x_cls_reg``
+     - ``store_in_psum``, ``max_pooling``, ``filters_reg``, ``needed_y_cls_reg``
    * - Layer Type Flags
      - 2
      - ``send_data_out``, ``needed_iact_buffer_words_reg``
@@ -180,6 +180,17 @@ If the expression is 0 for the hardware configuration, the register takes no bit
     assign concat_limit = 16'd0;  // disabled in this configuration
 
 ``pack_registers`` raises a ``ValueError`` if a layer needs a disabled register, i.e. if its value is neither 0 nor ``off_value``. ``off_value`` is the value the hardware uses without the register (stride 1 in the example above).
+
+Registers with Several Values
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``count`` expression gives a register several values of the same width, for example one per loop level of an address generator:
+
+.. code-block:: yaml
+
+    - {name: psum_pagu_limit, width: int(LIMIT_SIZE_PSUM), count: int(PAGU_LEVELS_PSUM)}
+
+``dma_storage.v`` has one port for all values, the first one in the lowest bits. ``pack_registers`` takes a list, missing values at its end are 0, and it raises a ``ValueError`` if the list is longer than ``count``.
 
 Generator (generator.py)
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -554,7 +565,7 @@ For a 10-layer network:
 Bit Utilization
 ~~~~~~~~~~~~~~~~
 
-Since the parameters form one gapless stream, only the end of the last word is unused. Example: 2x2 clusters with ``BRANCHES=2``, ``STRIDE_ENABLED=1``, ``BUFFER_WIDTH_IACT=17``, ``BUFFER_WIDTH_PSUM=19`` and ``BUFFER_WIDTH_WGHT=19`` need 18 words with 64-bit DMA and 36 words with 32-bit DMA.
+Since the parameters form one gapless stream, only the end of the last word is unused. Example: 2x2 clusters with ``BRANCHES=2``, ``STRIDE_ENABLED=1``, ``BUFFER_WIDTH_IACT=17``, ``BUFFER_WIDTH_PSUM=19`` and ``BUFFER_WIDTH_WGHT=19`` need 17 words with 64-bit DMA and 33 words with 32-bit DMA.
 
 Timing Analysis
 ~~~~~~~~~~~~~~~

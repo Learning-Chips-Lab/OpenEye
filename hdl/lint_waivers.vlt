@@ -9,6 +9,9 @@
 // --- Intentionally unconnected outputs -------------------------------------
 // Systolic pass-through is not routed above cluster level (see OpenEye_Cluster.v).
 lint_off -rule PINCONNECTEMPTY -file "*OpenEye_Cluster.v" -match "*iact_pass_*"
+// pagu.v gives the current and the next address, every instance needs only one of them.
+lint_off -rule PINCONNECTEMPTY -file "*.v" -match "*'next_o'*"
+lint_off -rule PINCONNECTEMPTY -file "*iact_stream_constructor.v" -match "*'addr_o'*"
 // adder_tree.valid_o is not used by the PE.
 lint_off -rule PINMISSING -file "*PE.v" -match "*valid_o*"
 
@@ -18,22 +21,8 @@ lint_off -rule PINMISSING -file "*PE.v" -match "*valid_o*"
 lint_off -rule SYNCASYNCNET -file "*RST_SYNC.v"
 
 // --- Interface parameters/ports kept for compatibility ---------------------
-// These configuration input ports of OpenEye_Parallel are not read inside the
-// module. They are part of the port list driven by OpenEye_FPGA and the testbenches.
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'fraction_bit_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'needed_x_cls_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'needed_iact_cycles_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'iact_size_x_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'wght_addr_len_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'pooling_cluster_mode_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'input_activations_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'needed_psum_storage_cycles_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'needed_iact_channel_cycles_i'*"
 // Top-level parameter that OpenEye_FPGA and the test Makefiles set.
 lint_off -rule UNUSEDPARAM -file "*OpenEye_Parallel.v" -match "*'WGHT_PER_PE'*"
-// Cluster ports that are currently not used inside OpenEye_Cluster.
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Cluster.v" -match "*'bano_cluster_mode_i'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Cluster.v" -match "*'af_cluster_mode_i'*"
 // Read by test/cocotb_PE_cluster/PE_cluster_tb.py through the DUT handle.
 lint_off -rule UNUSEDPARAM -file "*PE_cluster.v" -match "*'DATA_WGHT_OVERHEAD'*"
 // Port of delay_cluster that is not read inside the module.
@@ -57,8 +46,6 @@ lint_off -rule UNUSEDSIGNAL -file "*PE_cluster.v" -match "*'psum_ready_reg'*"
 // Adder 3 exists only for SERIAL=1.
 lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'adder_tree_*"
 lint_off -rule UNDRIVEN -file "*PE.v" -match "*'adder_tree_o'*"
-// Output of the iact SPad that the PE does not use.
-lint_off -rule UNUSEDSIGNAL -file "*PE.v" -match "*'first_spad_words_iact_S'*"
 
 // --- Cluster array edges ---------------------------------------------------
 // Every cluster instance declares the vertical links to both neighbours, the
@@ -110,9 +97,7 @@ lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'iact_enable_i_
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'wght_data_i_reg'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'wght_enable_i_reg'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'compute_i_reg'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'data_mode_i_reg'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'gemm_mode_i_reg'*"
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'kernel_per_pe_cluster_i_reg'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_Parallel.v" -match "*'compute_mask_i_reg'*"
 
 // --- OpenEye_FPGA ----------------------------------------------------------
@@ -124,12 +109,7 @@ lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'offset_out_trace'*
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'exp_out_trace'*"
 lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'mant_out_trace'*"
 // Register or sum is wider than the part that is needed.
-lint_off -rule UNUSEDSIGNAL -file "*OpenEye_FPGA.v" -match "*'fsm_iact_params_next'*"
 lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'packed_shift'*"
-lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_0'*"
-lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_1'*"
-lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_2'*"
-lint_off -rule UNUSEDSIGNAL -file "*psum_pipeline.v" -match "*'psum_cluster_wrap_3'*"
 // Temporary values of loops (results_ready, converters_ready, pe_value, pe_position)
 // are assigned with '='. They must not be mixed with '<=' on the same register.
 lint_off -rule BLKSEQ -file "*OpenEye_FPGA.v"
@@ -148,7 +128,6 @@ lint_off -rule VARHIDDEN -file "*parameters_FPGA.vh" -match "*'TRANSMISSIONS'*"
 
 // --- Older Verilator versions ----------------------------------------------
 // Version 5.020 (used by the CI) also reports the addition of a single bit, newer versions do not.
-lint_off -rule WIDTHEXPAND -file "*iact_stream_constructor.v" -match "*'ram_inc_counter_offset' generates 1 bits*"
 lint_off -rule WIDTHEXPAND -file "*psum_pipeline.v" -match "*'fully_connected_layer' generates 1 bits*"
 lint_off -rule WIDTHEXPAND -file "*psum_pipeline.v" -match "*Operator ADD expects * bits on the RHS, but RHS's SEL generates 1 bits*"
 lint_off -rule WIDTHEXPAND -file "*OpenEye_FPGA.v" -match "*'psum_to_iact_offset_q' generates 1 bits*"

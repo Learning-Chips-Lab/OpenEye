@@ -24,7 +24,7 @@ def test_conv_mapping(ports, channels, x_start, height):
     cocotb_test.simulator.run(
         simulator="icarus",
         verilog_sources=[os.path.join(hdl_dir, name) for name in
-                         ("iact_stream_constructor.v", "RAM_SP.v", "RAM_SP_generic.v")],
+                         ("iact_stream_constructor.v", "pagu.v", "RAM_SP.v", "RAM_SP_generic.v")],
         toplevel="iact_stream_constructor", 
         module="conv_mapping_tb",
         python_search=[os.path.dirname(__file__)],

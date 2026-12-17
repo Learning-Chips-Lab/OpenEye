@@ -26,32 +26,28 @@ async def convolution_window(dut):
     needed_wght_cycles = 1
     iact_repetitions_per_write = needed_Iact_writes * channel_div_trans
     iact_buffer_words_per_write = needed_Iact_writes * rows * channel_div_trans
-    iact_read_limit_0 = (channel_div_trans*needed_Iact_writes) - 1
-    iact_read_limit_1 = math.ceil(diff_iact_layer) - 1
-    iact_read_limit_2 = needed_wght_cycles - 1
-    iact_read_limit_3 = iact_x_line_repetitions - 1
-    iact_read_limit_4 = math.ceil(iact_size_y/stride) - 1
-    iact_read_inc_0 = iact_repetitions_per_write
-    iact_read_inc_1 = math.ceil(iact_buffer_words_per_write/diff_iact_layer)
-    iact_read_inc_2 = 0
-    iact_read_inc_3 = channel_div_trans * stride
-    iact_read_inc_4 = iact_read_inc_0*stride
+    channel_words = math.ceil(iact_buffer_words_per_write / diff_iact_layer)
+    # (limit, increment) of the nested loops, innermost loop first
+    read_loops = [
+        (channel_div_trans * needed_Iact_writes - 1, iact_repetitions_per_write),
+        (diff_iact_layer - 1, channel_words),
+        (needed_wght_cycles - 1, 0),
+        (iact_x_line_repetitions - 1, channel_div_trans * stride),
+        (math.ceil(iact_size_y / stride) - 1, iact_repetitions_per_write * stride),
+    ]
+    write_loops = [
+        (math.ceil(channel_words / channel_div_trans) - 1, channel_div_trans),
+        (channel_div_trans - 1, 1),
+        (diff_iact_layer - 1, channel_words),
+    ]
+    limit_width, addr_width = int(dut.LIMIT_SIZE_IACT.value), int(dut.ADDRWIDTH.value)
 
-    iact_write_limit_0 = math.ceil(iact_buffer_words_per_write/channel_div_trans/diff_iact_layer) - 1
-    iact_write_limit_1 = channel_div_trans - 1
-    iact_write_limit_2 = diff_iact_layer - 1
-    iact_write_inc_0 = channel_div_trans
-    iact_write_inc_1 = 1
-    iact_write_inc_2 = math.ceil(iact_buffer_words_per_write/diff_iact_layer)
-    iact_write_inc_3 = 0
+    def join(values, width):
+        return sum(value << (i * width) for i, value in enumerate(values))
 
     for name in ("reset_cycle_i", "params", "enable_config", "enable_store",
                  "enable_converter", "storage_i", "fully_connected_i"):
         getattr(dut, name).value = 0
-    for prefix, count in (("rd_loop_limit_", 5), ("rd_addr_inc_", 5),
-                          ("wr_loop_limit_", 3), ("wr_addr_inc_", 3)):
-        for i in range(count):
-            getattr(dut, prefix + str(i)).value = 0
     config = {
         "params": x_start,
         "iact_channels_per_pe_i": channels,
@@ -60,24 +56,10 @@ async def convolution_window(dut):
         "needed_iact_buffer_words_i": iact_buffer_words_per_write,
         "iact_words_per_compute": needed_Iact_writes * 3 * channels + 1,
 
-        "rd_loop_limit_0": iact_read_limit_0,
-        "rd_loop_limit_1": iact_read_limit_1,
-        "rd_loop_limit_2": iact_read_limit_2,
-        "rd_loop_limit_3": iact_read_limit_3,
-        "rd_loop_limit_4": iact_read_limit_4,
-        "rd_addr_inc_0": iact_read_inc_0,
-        "rd_addr_inc_1": iact_read_inc_1,
-        "rd_addr_inc_2": iact_read_inc_2,
-        "rd_addr_inc_3": iact_read_inc_3,
-        "rd_addr_inc_4": iact_read_inc_4,
-
-        "wr_loop_limit_0": iact_write_limit_0,
-        "wr_loop_limit_1": iact_write_limit_1,
-        "wr_loop_limit_2": iact_write_limit_2,
-        "wr_addr_inc_0": iact_write_inc_0,
-        "wr_addr_inc_1": iact_write_inc_1,
-        "wr_addr_inc_2": iact_write_inc_2,
-        "wr_addr_inc_3": iact_write_inc_3,
+        "rd_loop_limit": join([limit for limit, _ in read_loops], limit_width),
+        "rd_addr_inc": join([inc for _, inc in read_loops], addr_width),
+        "wr_loop_limit": join([limit for limit, _ in write_loops], limit_width),
+        "wr_addr_inc": join([inc for _, inc in write_loops], addr_width),
 
         "iact_ready_i": (1 << ports) - 1,
     }

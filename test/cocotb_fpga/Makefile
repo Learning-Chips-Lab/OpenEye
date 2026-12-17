@@ -53,6 +53,7 @@ SIM_ARGS += -v
 
 VERILOG_SOURCES += $(HDL_PATH)/OpenEye_FPGA.v
 VERILOG_SOURCES += $(HDL_PATH)/psum_pipeline.v
+VERILOG_SOURCES += $(HDL_PATH)/pagu.v
 VERILOG_SOURCES += $(HDL_PATH)/dma_storage.v
 VERILOG_SOURCES += $(HDL_PATH)/varlenFIFO.v
 VERILOG_SOURCES += $(HDL_PATH)/OpenEye_Parallel.v

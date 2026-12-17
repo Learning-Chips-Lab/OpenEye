@@ -2,6 +2,8 @@ dma_bitwidth: 64
 # The registers are sent as one gapless bit stream in this order.
 #   width     - bits of the register and of its port in dma_storage.v. The base widths are set in
 #               open_eye_parameters.py; OpenEye_FPGA.v derives the same widths as localparams.
+#   count     - optional; the register holds this many values of the given width (value 0 in the lowest
+#               bits) and has one port for all of them. pack_registers takes a list for it.
 #   enable    - optional expression; if it is 0, the register is not sent and the port is constant 0
 #   off_value - value the hardware uses if the register is disabled (default 0); other values raise an error
 registers:
@@ -11,7 +13,6 @@ registers:
   - {name: skipPsum_reg, width: 1}
   - {name: dw_mode, width: 1, enable: int(DEPTHWISE_ENABLED)}
   - {name: psum_q, width: ceil(log2(int(Psums_per_PE)+1))}
-  - {name: kernel_per_pe_cluster_reg, width: ceil(log2(int(NUM_GLB_WGHT)))}
   - {name: kernel_size_x, width: int(KERNEL_WIDTH)}
   - {name: kernel_size_y, width: int(KERNEL_WIDTH)}
   - {name: needed_wght_cycles, width: int(WGHT_CYCLE_WIDTH)}
@@ -38,19 +39,13 @@ registers:
   - {name: choose_iact_buffer_input, width: ceil(log2(int(BRANCHES))), enable: int(BRANCHES) > 1}
   - {name: needed_psum_storage_cycles_reg, width: int(CHANNEL_CYCLE_WIDTH)}
   - {name: iact_channel_max_cycles, width: int(CHANNEL_CYCLE_WIDTH)}
-  - {name: input_activations, width: ceil(log2(int(Iacts_per_PE)+1))}
   - {name: filters, width: ceil(log2(int(Psums_per_PE)+1))}
-  - {name: needed_x_cls_reg, width: ceil(log2(int(CLUSTER_COLUMNS)+1))}
   - {name: needed_y_cls_reg, width: ceil(log2(int(CLUSTER_ROWS)+1))}
   - {name: needed_iact_cycles_reg, width: int(PE_POS_WIDTH)}
-  - {name: wght_addr_len_reg, width: ceil(log2(int(Wghts_Addr_per_PE)+1))}
   - {name: iact_channels_per_pe, width: ceil(log2(int(Iacts_Addr_per_PE)+1))}
   - {name: send_data_out, width: 1}
   - {name: iact_x_line_repetitions_reg, width: int(SIZE_X_WIDTH)}
-  - {name: start_param_array, width: int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)}
   - {name: fsm_psum_limit, width: int(TRANS_PSUM_WIDTH)}
-  - {name: cluster_per_conv_cycle, width: ceil(log2((int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS))+1))}
-  - {name: iact_converter_max_cycles, width: int(SIZE_X_WIDTH) + int(SIZE_Y_WIDTH)}
   - {name: iact_x_pos_inc, width: int(SIZE_X_WIDTH)}
   - {name: iact_buffer_words_per_write, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
   - {name: iact_words_per_compute, width: int(COMPUTE_CYCLE_WIDTH)}
@@ -58,41 +53,13 @@ registers:
   - {name: gemm_mode, width: 1}
   - {name: used_wght_per_PE, width: int(BUFFER_WIDTH_WGHT)}
   - {name: psum_output_words, width: int(TRANS_PSUM_WIDTH)}
-  - {name: iact_read_limit_0, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_read_limit_1, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_read_limit_2, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_read_limit_3, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_read_limit_4, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_read_inc_0, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_read_inc_1, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_read_inc_2, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_read_inc_3, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_read_inc_4, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_write_limit_0, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_write_limit_1, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_write_limit_2, width: int(LIMIT_SIZE_IACT)}
-  - {name: iact_write_inc_0, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_write_inc_1, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_write_inc_2, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: iact_write_inc_3, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)))}
-  - {name: psum_pagu_cs_limit_0, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_cs_limit_1, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_cs_limit_2, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_cs_limit_3, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_cs_inc_0, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
-  - {name: psum_pagu_cs_inc_1, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
-  - {name: psum_pagu_cs_inc_2, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
-  - {name: psum_pagu_cs_inc_3, width: ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS)+1))}
-  - {name: psum_pagu_loop_limit_0, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_loop_limit_1, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_loop_limit_2, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_loop_limit_3, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_loop_limit_4, width: int(LIMIT_SIZE_PSUM)}
-  - {name: psum_pagu_addr_inc_0, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: psum_pagu_addr_inc_1, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: psum_pagu_addr_inc_2, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: psum_pagu_addr_inc_3, width: int(BUFFER_WIDTH_PSUM)}
-  - {name: psum_pagu_addr_inc_4, width: int(BUFFER_WIDTH_PSUM)}
+  # Nested loops of the PAGUs, innermost loop first. Each entry of psum_pagu_inc is {cluster, address}.
+  - {name: iact_read_limit, width: int(LIMIT_SIZE_IACT), count: int(PAGU_LEVELS_IACT_READ)}
+  - {name: iact_read_inc, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS))), count: int(PAGU_LEVELS_IACT_READ)}
+  - {name: iact_write_limit, width: int(LIMIT_SIZE_IACT), count: int(PAGU_LEVELS_IACT_WRITE)}
+  - {name: iact_write_inc, width: int(BUFFER_WIDTH_IACT) + 5 - ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS))), count: int(PAGU_LEVELS_IACT_WRITE)}
+  - {name: psum_pagu_limit, width: int(LIMIT_SIZE_PSUM), count: int(PAGU_LEVELS_PSUM)}
+  - {name: psum_pagu_inc, width: "int(BUFFER_WIDTH_PSUM) + max(ceil(log2(int(CLUSTER_ROWS)*int(CLUSTER_COLUMNS))), 1)", count: int(PAGU_LEVELS_PSUM)}
   - {name: concat_limit, width: int(BUFFER_WIDTH_IACT) + ceil(log2(int(IACT_RAM_CELLS))), enable: int(BRANCHES) > 1}
   - {name: psum_addr_start, width: int(BUFFER_WIDTH_PSUM)}
   - {name: psum_addr_skip, width: int(BUFFER_WIDTH_PSUM)}

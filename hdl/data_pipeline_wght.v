@@ -106,10 +106,6 @@
 //  SECOND_SPAD_ADDR_BITWIDTH [= $clog2(SECOND_SPAD_ADDR)]
 //    Address bit-width for the second SPAD output port.
 //
-//  FIRST_SPAD_DATA_CYCLE     [= DATA_WIDTH / FIRST_SPAD_DATA]
-//    Number of first-SPAD-granularity sub-words in one input word.
-//    Used only to size cycle_counter.
-//
 //  SECOND_SPAD_DATA_CYCLE    [= DATA_WIDTH / SECOND_SPAD_DATA]
 //    Number of second-SPAD-granularity sub-words in one input word (= 2).
 //
@@ -195,7 +191,6 @@ module data_pipeline_wght #(
     parameter SPARSITY_EN               = 1,  // 1=sparse mode (default), 0=dense mode
     parameter FIRST_SPAD_ADDR_BITWIDTH  = $clog2(FIRST_SPAD_ADDR),
     parameter SECOND_SPAD_ADDR_BITWIDTH = $clog2(SECOND_SPAD_ADDR),
-    parameter FIRST_SPAD_DATA_CYCLE     = DATA_WIDTH / FIRST_SPAD_DATA,
     parameter SECOND_OVERHEAD_WIDTH     = SECOND_SPAD_DATA - SECOND_PAYLOAD_WIDTH
 ) (
     input clk_i,
@@ -235,48 +230,16 @@ module data_pipeline_wght #(
   //   on data_storage_2 which is registered from data_i on the same cycle.
   reg                                             enable_delay;
 
-  // first_spad_addr_delay: shadow of first_spad_addr_o, advanced one cycle
-  //   ahead of the output port.  Incremented in the enable_i path when a
-  //   filter boundary is crossed; propagated to first_spad_addr_o in the
-  //   compute_delay path.
-  reg         [   FIRST_SPAD_ADDR_BITWIDTH-1 : 0] first_spad_addr_delay;
-
   // first_spad_data_delay: running count of non-zero weight words written
   //   to the second SPAD since the last filter boundary.  Incremented in
   //   the enable_i (capture) path; written to first_spad_data_o in the
   //   enable_delay (write) path.
   reg         [            FIRST_SPAD_DATA-1 : 0] first_spad_data_delay;
 
-  // data_storage_1 (signed): reference level for the next-channel-counter
-  //   calculation.  Holds first_spad_data_delay at the time of the last
-  //   filter-boundary crossing.  Used in next_channel_counter to detect
-  //   when enough non-zero values have been accumulated for a new filter.
-  //   Initialised to -filters_w when enable_i is low (no data arriving).
-  reg  signed [            FIRST_SPAD_DATA-1 : 0] data_storage_1;
-
   // data_storage_2: one-cycle pipeline register capturing data_i each cycle
   //   (regardless of enable_i).  Used as the source for the delayed second
   //   SPAD write via premade_spad_2_output.
   reg  signed [           SECOND_SPAD_DATA-1 : 0] data_storage_2;
-
-  // temp_acc_overhead: accumulated overhead count since the last
-  //   filter-boundary crossing.  Incremented by overhead_w each enable_i
-  //   cycle; cleared to 0 when next_channel_counter crosses 0.
-  //   Used together with overhead_reg in the next_channel_counter formula.
-  reg         [            FIRST_SPAD_DATA-1 : 0] temp_acc_overhead;
-
-  // address_temp_2: second SPAD write-address accumulator (one cycle ahead).
-  //   Incremented every enable_i cycle (one per non-zero data_i word).
-  //   Written to second_spad_addr_o in the enable_delay write path.
-  //   Wraps to 0 at SECOND_SPAD_ADDR - 1.
-  reg         [     $clog2(SECOND_SPAD_ADDR) : 0] address_temp_2;
-
-  // cycle_counter: sub-word cycle counter within one DATA_WIDTH input word.
-  //   Incremented each enable_i cycle.  Currently wraps to 0 at cycle 0
-  //   (effectively always 0 since only one word is processed per enable
-  //   cycle in the default configuration).  Kept for potential future use
-  //   with wider DATA_WIDTH values.
-  reg         [$clog2(FIRST_SPAD_DATA_CYCLE) : 0] cycle_counter;
 
   // overhead_reg: running count of accumulated non-zero overhead positions
   //   within the current filter group.  Incremented by (2 + overhead_w)
@@ -299,7 +262,7 @@ module data_pipeline_wght #(
 
   // compute_delay: one-cycle delayed copy of compute_i.
   //   Triggers a second pipeline-flush step one cycle after compute_i:
-  //   clears data_storage_1/2, first_spad_addr registers.
+  //   clears data_storage_2 and the first_spad_addr register.
   reg                                             compute_delay;
 
   // compute_sent: flag set by compute_i pulse.
@@ -325,29 +288,13 @@ module data_pipeline_wght #(
   localparam OVERHEAD_TAG_WIDTH = 4;  // Overhead tag of a sub-word in the stream
   localparam SUB_WORD_WIDTH = SECOND_PAYLOAD_WIDTH + OVERHEAD_TAG_WIDTH*SPARSITY_EN;
   localparam EXT_WIDTH = 32;          // Operands that are combined with integer parameters
-  localparam OVERHEAD_POS_WIDTH = 8;
   wire        [               SUB_WORD_WIDTH-1:0] input_words_w [0:PARALLEL_MACS-1];
 
   // overhead_w: total overhead contribution from both sub-words in the
   //   current data_i word.
   //   = input_words_w[0][11:8] + input_words_w[1][11:8]
   //   (sum of both 4-bit overhead tags).
-  wire        [           OVERHEAD_TAG_WIDTH-1:0] overhead_w;
-
-  // next_channel_counter (bit 7 is the sign): heuristic counter that fires when enough
-  //   non-zero values have been accumulated for the current filter.
-  //   Formula:  first_spad_data_o + ((temp_acc_overhead + overhead_w) / 2)
-  //             - data_storage_1 - filters_w
-  //   When >= 0: a filter boundary has been reached; first_spad_addr steps
-  //   and data_storage_1 / temp_acc_overhead are reset.
-  wire        [                    EXT_WIDTH-1:0] next_channel_counter;
-
-  // overhead_pos: byte-position counter within the current filter group,
-  //   incremented by 2 each enable_i cycle (2 sub-words per DATA_WIDTH word).
-  //   Reset to 0 when next_channel_counter crosses 0.
-  //   Used in missingvalue to detect whether the current word straddles
-  //   a filter boundary.
-  reg         [           OVERHEAD_POS_WIDTH-1:0] overhead_pos;
+  wire        [          SECOND_OVERHEAD_WIDTH :0] overhead_w;
 
   // filters_w: effective filter size (first_spad_max_i, defaulting to 16
   //   when first_spad_max_i == 0).
@@ -375,15 +322,13 @@ module data_pipeline_wght #(
   // Operands extended to the 32 bit of the parameters they are combined with.
   localparam FILTERS_WIDTH = $clog2(FIRST_SPAD_ADDR+1);
   wire [EXT_WIDTH-1:0] filters_ext            = {{(EXT_WIDTH-FILTERS_WIDTH){1'b0}}, filters_w};
-  wire [EXT_WIDTH-1:0] overhead_ext           = {{(EXT_WIDTH-OVERHEAD_TAG_WIDTH){1'b0}}, overhead_w};
   wire [EXT_WIDTH-1:0] overhead_reg_ext       = {{(EXT_WIDTH-1-SECOND_OVERHEAD_WIDTH){1'b0}}, overhead_reg};
   wire [EXT_WIDTH-1:0] overhead_new_calc_ext  = {{(EXT_WIDTH-1-SECOND_OVERHEAD_WIDTH){1'b0}}, overhead_new_calc_reg};
-  wire [EXT_WIDTH-1:0] temp_acc_overhead_next = {{(EXT_WIDTH-FIRST_SPAD_DATA){1'b0}}, temp_acc_overhead} + overhead_ext;
 
   // Candidates for the next value of overhead_reg (see the sequential process),
   // calculated modulo its width.
   localparam SUM_WIDTH = SECOND_OVERHEAD_WIDTH + 1;
-  wire [SUM_WIDTH-1:0] overhead_sum           = overhead_reg + PARALLEL_MACS[SUM_WIDTH-1:0] + overhead_ext[SUM_WIDTH-1:0];
+  wire [SUM_WIDTH-1:0] overhead_sum           = overhead_reg + PARALLEL_MACS[SUM_WIDTH-1:0] + overhead_w;
   wire [SUM_WIDTH-1:0] overhead_sum_wrapped   = overhead_sum - filters_ext[SUM_WIDTH-1:0];
   wire [SUM_WIDTH-1:0] overhead_sum_wrapped_1 = overhead_sum_wrapped - 1'b1;
 
@@ -401,13 +346,6 @@ module data_pipeline_wght #(
   localparam [FILTERS_WIDTH-1:0] FILTERS_FULL = 16;
   assign filters_w = first_spad_max_i == 0 ? FILTERS_FULL : first_spad_max_i[FILTERS_WIDTH-1:0];
 
-  // next_channel_counter: the sign (bit 7) detects the filter-boundary crossing.
-  //   Positive (>= 0) means the accumulated count has reached filters_w,
-  //   so the first SPAD address should step and counters reset.
-  assign next_channel_counter = {{(EXT_WIDTH-FIRST_SPAD_DATA){1'b0}}, first_spad_data_o}
-                              + (temp_acc_overhead_next / PARALLEL_MACS)
-                              - {{(EXT_WIDTH-FIRST_SPAD_DATA){1'b0}}, data_storage_1} - filters_ext;
-
   // Unpack data_i into two 12-bit sub-words.
   genvar w_gen;
   for (w_gen = 0; w_gen < PARALLEL_MACS; w_gen = w_gen + 1) begin
@@ -423,7 +361,7 @@ module data_pipeline_wght #(
     for (w_gen = 0; w_gen < PARALLEL_MACS-1; w_gen = w_gen + 1) begin
       assign overhead_temp[w_gen+1] = input_words_w[w_gen+1][SECOND_PAYLOAD_WIDTH+:OVERHEAD_TAG_WIDTH] + overhead_temp[w_gen];
     end
-    assign overhead_w = overhead_temp[PARALLEL_MACS-1];
+    assign overhead_w = {{(SUM_WIDTH-OVERHEAD_TAG_WIDTH){1'b0}}, overhead_temp[PARALLEL_MACS-1]};
     // overhead_next_word: look-ahead overhead tag from sub-word 0.
     //   Used to detect a filter boundary before updating overhead_reg.
     assign overhead_next_word = input_words_w[0][SECOND_PAYLOAD_WIDTH+:OVERHEAD_TAG_WIDTH];
@@ -475,13 +413,9 @@ module data_pipeline_wght #(
   //      Writes premade_spad_2_output to the second SPAD and first_spad_data_delay
   //      to the first SPAD; advances addresses; updates word counts.
   //   3. Immediate capture path (enable_i && data_i != 0):
-  //      Updates overhead accumulators, cycle/address counters, and
-  //      first_spad_data_delay.  Detects filter boundaries via next_channel_counter.
-  //   4. Idle path (enable_i == 0 || data_i == 0):
-  //      Resets data_storage_1 and overhead_pos to the negative-filter-size
-  //      sentinel so the next data burst starts cleanly.
-  //   5. compute_i path: immediate address/accumulator reset + compute_sent flag.
-  //   6. compute_delay path: one-cycle-later pipeline flush.
+  //      Updates overhead accumulators and first_spad_data_delay.
+  //   4. compute_i path: immediate address/accumulator reset + compute_sent flag.
+  //   5. compute_delay path: one-cycle-later pipeline flush.
   // ---------------------------------------------------------------------------
   always @(posedge clk_i, negedge rst_ni) begin
     if (!rst_ni) begin
@@ -492,24 +426,18 @@ module data_pipeline_wght #(
       first_spad_words_o    <= 0;
       second_spad_words_o   <= 0;
       first_spad_addr_o     <= 0;
-      first_spad_addr_delay <= 0;
       first_spad_data_o     <= 0;
       first_spad_data_delay <= 0;
       first_spad_en_o       <= 0;
       second_spad_addr_o    <= 0;
       second_spad_en_o      <= 0;
-      data_storage_1        <= 0;
       data_storage_2        <= 0;
-      temp_acc_overhead     <= 0;
-      address_temp_2        <= 0;
-      cycle_counter         <= 0;
       second_spad_data_o    <= 0;
       overhead_reg          <= 0;
       overhead_delay_reg    <= 0;
       overhead_new_calc_reg <= 0;
       compute_delay         <= 0;
       compute_sent          <= 0;
-      overhead_pos          <= 0;
       over_ending           <= 0;
     end else begin
 
@@ -581,9 +509,6 @@ module data_pipeline_wght #(
       //     used by overhead_output in the next cycle).
       //   - If compute_sent was set: clear second_spad_words_o (deferred
       //     clear after the compute_i flush).
-      //   - Increment cycle_counter (wraps if cycle_counter == 0, i.e. always
-      //     stays at 0 in the default single-word-per-cycle configuration).
-      //   - Increment address_temp_2 (wrap at SECOND_SPAD_ADDR - 1).
       //   - Increment first_spad_data_delay (non-zero word count for first SPAD).
       //   - Update overhead_reg by adding (2 + overhead_w):
       //       2 for the two sub-word slots in this word,
@@ -596,19 +521,6 @@ module data_pipeline_wght #(
       //     used in the enable_delay path to detect the boundary.
       //       Special case: if overhead_reg < filters_w, update to
       //         overhead_reg + 2 + overhead_next_word (look-ahead).
-      //   - Accumulate temp_acc_overhead += overhead_w.
-      //   - Increment overhead_pos by 2 (byte offset within filter).
-      //
-      //   next_channel_counter check (filter boundary):
-      //     If next_channel_counter >= 0:
-      //       - Save data_storage_1 = first_spad_data_delay.
-      //       - Reset overhead_pos to 0.
-      //       - If data_storage_1 >= 0: reset temp_acc_overhead to 0 and
-      //         advance first_spad_addr_delay.
-      //
-      // Idle case (enable_i == 0 || data_i == 0):
-      //   Reset data_storage_1 to -filters_w (sentinel so next burst starts
-      //   at the right offset) and overhead_pos to filters_w.
       // -----------------------------------------------------------------------
       if (enable_i == 1 & ((data_i != 0) | raw_mode_i)) begin
         compute_sent       <= 0;
@@ -617,11 +529,6 @@ module data_pipeline_wght #(
           // Deferred second_spad_words_o clear after compute_i.
           second_spad_words_o <= 0;
         end
-        cycle_counter <= cycle_counter + 1;
-        if (cycle_counter == 0) begin
-          cycle_counter <= 0;  // stays at 0 for single-word-per-cycle mode
-        end
-        address_temp_2        <= address_temp_2 + 1;
         first_spad_data_delay <= first_spad_data_delay + 1'd1;
 
         // Update overhead accumulator and detect filter-boundary wrap.
@@ -640,31 +547,6 @@ module data_pipeline_wght #(
             overhead_new_calc_reg <= overhead_sum_look_ahead;
           end
         end
-
-        temp_acc_overhead <= temp_acc_overhead_next[FIRST_SPAD_DATA-1:0];
-        overhead_pos      <= overhead_pos + PARALLEL_MACS;
-
-        // Wrap address_temp_2 and cycle_counter at SECOND_SPAD depth.
-        if (address_temp_2 == SECOND_SPAD_ADDR - 1) begin
-          address_temp_2 <= 0;
-          cycle_counter  <= 0;
-        end
-
-        // Filter-boundary detection via next_channel_counter.
-        if ((next_channel_counter & 32'h80) == 0) begin
-          data_storage_1    <= first_spad_data_delay;  // save reference level
-          overhead_pos      <= 0;
-          if (data_storage_1 >= 0) begin
-            // Reset per-filter accumulator and advance the address shadow.
-            temp_acc_overhead     <= 0;
-            first_spad_addr_delay <= first_spad_addr_delay + 1;
-          end
-        end
-      end else begin
-        // Idle: seed data_storage_1 to -filters_w so the next data burst
-        // sees the correct threshold from the very first word.
-        data_storage_1     <= {FIRST_SPAD_DATA{1'b0}} - filters_ext[FIRST_SPAD_DATA-1:0];
-        overhead_pos       <= filters_ext[OVERHEAD_POS_WIDTH-1:0];
       end
 
       // -----------------------------------------------------------------------
@@ -672,38 +554,32 @@ module data_pipeline_wght #(
       // Resets SPAD-facing signals and internal accumulators.
       // Sets compute_sent so second_spad_words_o is cleared on the next
       // enable_i cycle (avoids a race with the write path).
-      // Does NOT clear first_spad_addr_o or data_storage registers here;
+      // Does NOT clear first_spad_addr_o or data_storage_2 here;
       // those are cleared one cycle later via compute_delay.
       // -----------------------------------------------------------------------
       compute_delay <= compute_i;
       if (compute_i) begin
         second_spad_en_o      <= 0;
         first_spad_data_delay <= 0;
-        address_temp_2        <= 0;
-        cycle_counter         <= 0;
         second_spad_data_o    <= 0;
         overhead_reg          <= 0;
         overhead_new_calc_reg <= 0;
         overhead_delay_reg    <= 0;
         compute_sent          <= 1;  // flag: clear second_spad_words_o next enable cycle
-        overhead_pos          <= 0;
       end
 
       // -----------------------------------------------------------------------
       // compute_delay: one-cycle-after-compute_i pipeline flush.
       // Clears the pipeline registers that could not be cleared in the
-      // compute_i cycle itself (data_storage_1/2, address registers).
+      // compute_i cycle itself (data_storage_2, address register).
       // -----------------------------------------------------------------------
       if (compute_delay) begin
-        data_storage_1        <= 0;
         data_storage_2        <= 0;
         first_spad_en_o       <= 0;
-        first_spad_addr_delay <= 0;
         first_spad_addr_o     <= 0;
       end
       if (!SPARSITY_EN) begin
         first_spad_en_o       <= 0;
-        first_spad_addr_delay <= 0;
         first_spad_addr_o     <= 0;
         first_spad_data_delay <= 0;
       end
