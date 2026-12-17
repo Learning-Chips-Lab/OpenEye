@@ -119,7 +119,7 @@ These come from the 2026-09-18 notes. Today gemm_layer passes 26 of 26 (OBSERVED
 - `cocotb_parallel`: `test_nets.py`, `test_mobilenet.py`.
 - `cocotb_wrapper` (`OpenEye_Wrapper_tb.py`, own Makefile).
 - Raw Verilog testbenches: `test/PE_dense_tb.v`, `PE_sparse_tb.v`, `PE_cluster_design/PE_cluster_tb.v`, `af_cluster/af_cluster_tb.v`, plus `test/Makefile`.
-- `sw_fault_injection`, `simulation`, `multiplier`, router and mux/demux testbench directories.
+- `sw_fault_injection`, `simulation` directories. (The multiplier, router and mux/demux Verilog testbenches were replaced by cocotb unit tests on 2026-12-17.)
 - 32,094 of 32,256 `test_PE_CLUSTER.py::test_pe_cluster_conv` cases.
 - Net-level tests are expected to fail on the conv write-back issue (ASSUMED) or on the stale parallel TB.
 

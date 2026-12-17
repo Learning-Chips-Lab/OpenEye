@@ -267,6 +267,8 @@ In `OpenEye_FPGA`, the FIFO wires are initialized but the FIFO instance is not e
 | `ROUTER_MODES_WGHT` | `1` | Bits per weight router entry |
 | `ROUTER_MODES_PSUM` | `3` | Bits per psum router entry |
 
+Iact router mode: bits [5:4] are the source (0 GLB, 1 top, 2 side, 3 bottom), bits [3:0] the destinations (bit 0 PEs, 1 top, 2 side, 3 bottom). `router_iact.v` has only the routes GLB → all, top → PEs and bottom, side → PEs and top, bottom → PEs and top. This is intended: no route sends data back to the port it came from, and top/bottom cannot reach the side, so the iacts cannot run in a loop between clusters. On the missing routes nothing is transferred: either the destination gets no enable or the source never sees ready (side → bottom and bottom → side hold the source at not ready; side → bottom only carries data with `LEFT_CLUSTER`). The modes in use are 9, 25 and 17, with iact rotation also 11, 49 and 51 (unit test: `pytest test/cocotb_router_iact`).
+
 ### 3.5 Register Width Parameters
 
 Base widths of the layer registers and of all signals that are compared or calculated with them. They are set as environment variables (defaults in `src/open_eye/open_eye_parameters.py`) and used by the RTL and by `test/cocotb_fpga/regmap.yaml`.

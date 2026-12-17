@@ -8,6 +8,7 @@ import random
 from pathlib import Path
 
 import cocotb
+import pytest
 import numpy as np
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge
@@ -64,7 +65,68 @@ async def random_layers(dut):
             assert received == expected, f"{size_x}x{size_y}, {pairs} filter pairs, valid {valid_percent} %, enable {enable_percent} %"
 
 
-def test_pooling_unit(tmp_path):
+async def reset(dut):
+    cocotb.start_soon(Clock(dut.clk_i, 10, unit="ns").start())
+    dut.rst_n.value = 0
+    for name in ("clear_i", "en_i", "size_x_i", "size_y_i", "valid_i", "data_i", "flush_i"):
+        getattr(dut, name).value = 0
+    await FallingEdge(dut.clk_i)
+    dut.rst_n.value = 1
+
+
+@cocotb.test()
+async def ignored_inputs(dut):
+    """Negative cases: data without valid_i or without en_i is not taken, and a layer stopped
+    in the middle by clear_i leaves nothing in the next layer."""
+    await reset(dut)
+    dut.size_x_i.value, dut.size_y_i.value = 4, 4
+    dut.clear_i.value, dut.en_i.value = 1, 1
+    await FallingEdge(dut.clk_i)
+    dut.clear_i.value = 0
+    for valid, enable in ((0, 1), (1, 0), (0, 0)):
+        for _ in range(40):
+            dut.valid_i.value, dut.en_i.value, dut.data_i.value = valid, enable, random.getrandbits(32)
+            await FallingEdge(dut.clk_i)
+            assert not (dut.en_i.value == 1 and dut.valid_o.value == 1), f"output without input (valid {valid}, en {enable})"
+    # Half a layer of large values, then clear_i and a whole layer of small values.
+    big = to_words(np.full((1, 4, 4, 2), 127))
+    for word in big[:5]:
+        dut.valid_i.value, dut.en_i.value, dut.data_i.value = 1, 1, word
+        await FallingEdge(dut.clk_i)
+    dut.valid_i.value = 0
+    received, expected = await pool_fixed(dut, np.full((1, 4, 4, 2), -3))
+    assert received == expected, "values from before clear_i must not reach the next layer"
+
+
+async def pool_fixed(dut, values):
+    """Send one layer of given values with clear_i first, all inputs valid and enabled."""
+    pairs, size_y, size_x, _ = values.shape
+    windows = values.reshape(pairs, size_y // 2, 2, size_x // 2, 2, 2)
+    expected = to_words(windows.max(axis=(2, 4)))
+    dut.size_x_i.value, dut.size_y_i.value = size_x, size_y
+    dut.clear_i.value, dut.en_i.value, dut.valid_i.value, dut.flush_i.value = 1, 1, 0, 0
+    await FallingEdge(dut.clk_i)
+    dut.clear_i.value = 0
+    words, received = to_words(values), []
+    while words or dut.busy_o.value == 1:
+        if dut.valid_o.value == 1:
+            received.append(int(dut.data_o.value))
+        dut.valid_i.value, dut.flush_i.value = int(bool(words)), int(not words)
+        dut.data_i.value = words.pop(0) if words else 0
+        await FallingEdge(dut.clk_i)
+    return received, expected
+
+
+@cocotb.test()
+async def wrong_reference(dut):
+    """Checker sanity (run only with BREAK_REF=1): a changed reference must fail."""
+    await reset(dut)
+    received, expected = await pool_fixed(dut, np.random.randint(-128, 127, (2, 4, 6, 2)))
+    expected[0] ^= 1
+    assert received == expected
+
+
+def run_pooling(tmp_path, testcase):
     from cocotb_test.simulator import run
 
     run(
@@ -73,5 +135,15 @@ def test_pooling_unit(tmp_path):
         module="test_pooling_unit",
         python_search=[os.path.dirname(os.path.abspath(__file__))],
         compile_args=["-g2012"],
+        extra_env={"COCOTB_TEST_FILTER": rf"(^|\.)({testcase})$"},
         sim_build=str(tmp_path / "sim_build"),
     )
+
+
+def test_pooling_unit(tmp_path):
+    run_pooling(tmp_path, "random_layers|ignored_inputs")
+
+
+def test_pooling_unit_wrong_reference_fails(tmp_path):
+    with pytest.raises(SystemExit):
+        run_pooling(tmp_path, "wrong_reference")

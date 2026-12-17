@@ -113,6 +113,7 @@ module RAM_DP_RW_generic #(
 
       // cadence synthesis_off
       // synopsys translate_off
+`ifndef SYNTHESIS
       if (wr_en_a_i && addr_r_b_i == addr_w_a_i) begin
         $error("Collision between Port B/Read and Port A/Write");
         memout_b <= {DataWidth{1'bx}};
@@ -122,6 +123,7 @@ module RAM_DP_RW_generic #(
         $error("Collision between Port B/Read and Port B/Write");
         memout_b <= {DataWidth{1'bx}};
       end
+`endif
       // synopsys translate_on
       // cadence synthesis_on
     end

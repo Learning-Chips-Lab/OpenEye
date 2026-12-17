@@ -61,8 +61,44 @@ async def random_loops(dut):
         dut.clear_i.value = 0
 
 
-@pytest.mark.parametrize("levels", range(1, 8))
-def test_pagu(tmp_path, levels):
+@cocotb.test()
+async def hold_clear_and_reset(dut):
+    """Negative cases: no step, no change; clear_i goes back to the start also together with
+    step_i; the asynchronous reset goes back to the start without a clock edge."""
+    levels = int(os.environ["LEVELS"])
+    broken = os.environ.get("BREAK_REF") == "1"
+    cocotb.start_soon(Clock(dut.clk_i, 10, unit="ns").start())
+    dut.rst_ni.value, dut.clear_i.value, dut.step_i.value = 0, 0, 0
+    limits, incs = [2] * levels, [3 + level for level in range(levels)]
+    dut.limit_i.value, dut.inc_i.value = join(limits, LIMIT_WIDTH), join(incs, ADDR_WIDTH)
+    await FallingEdge(dut.clk_i)
+    dut.rst_ni.value = 1
+    expected = addresses(limits, incs)
+    for _ in range(4):
+        dut.step_i.value = 1
+        await FallingEdge(dut.clk_i)
+    dut.step_i.value = 0
+    await Timer(1, unit="ns")
+    held = int(dut.addr_o.value)
+    assert held == expected[4 % len(expected)] + broken
+    for _ in range(5):
+        await FallingEdge(dut.clk_i)
+        assert int(dut.addr_o.value) == held, "the address must not move without step_i"
+    dut.clear_i.value, dut.step_i.value = 1, 1
+    await FallingEdge(dut.clk_i)
+    dut.clear_i.value, dut.step_i.value = 0, 0
+    await Timer(1, unit="ns")
+    assert int(dut.addr_o.value) == 0, "clear_i has priority over step_i"
+    for _ in range(3):
+        dut.step_i.value = 1
+        await FallingEdge(dut.clk_i)
+    dut.step_i.value = 0
+    dut.rst_ni.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.addr_o.value) == 0, "asynchronous reset"
+
+
+def run_pagu(tmp_path, levels, broken=False, testcase=None):
     from cocotb_test.simulator import run
 
     run(
@@ -71,9 +107,23 @@ def test_pagu(tmp_path, levels):
         module="test_pagu",
         python_search=[os.path.dirname(os.path.abspath(__file__))],
         parameters={"LEVELS": levels, "LIMIT_WIDTH": LIMIT_WIDTH, "ADDR_WIDTH": ADDR_WIDTH},
-        extra_env={"LEVELS": str(levels)},
+        extra_env={
+            "LEVELS": str(levels), "BREAK_REF": str(int(broken)),
+            **({"COCOTB_TEST_FILTER": rf"(^|\.)({testcase})$"} if testcase else {}),
+        },
         sim_build=str(tmp_path / "sim_build"),
     )
+
+
+@pytest.mark.parametrize("levels", range(1, 8))
+def test_pagu(tmp_path, levels):
+    run_pagu(tmp_path, levels)
+
+
+def test_pagu_wrong_reference_fails(tmp_path):
+    """Checker sanity: a wrong reference must fail."""
+    with pytest.raises(SystemExit):
+        run_pagu(tmp_path, 3, broken=True, testcase="hold_clear_and_reset")
 
 
 def layer_with_loops(read, write, psum):
