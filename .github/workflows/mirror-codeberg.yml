@@ -9,6 +9,8 @@ concurrency: codeberg-main-mirror
 
 jobs:
   mirror:
+    if: github.repository == 'Learning-Chips-Lab/OpenEye'
+
     runs-on: ubuntu-latest
     steps:
       - name: Download GitHub main
