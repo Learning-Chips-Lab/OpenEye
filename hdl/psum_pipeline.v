@@ -469,6 +469,7 @@ module psum_pipeline #(
             for (cc_psum = 0; cc_psum < CLUSTER_COLUMNS; cc_psum = cc_psum + 1) begin
               for (cr_psum = 0; cr_psum < CLUSTER_ROWS; cr_psum = cr_psum + 1) begin
                 for (g_psum = 0; g_psum < NUM_GLB_PSUM; g_psum = g_psum + 1) begin
+                  // One step per GLB here; the loops below step over GLB pairs (stride * 2).
                   results_ready = results_ready & (psum_ready_o_reg[cc_psum*NUM_GLB_PSUM+cr_psum*CLUSTER_COLUMNS*NUM_GLB_PSUM+g_psum] |
                    ((router_mode_psum[cc_psum * NUM_GLB_PSUM * ROUTER_MODES_PSUM + cr_psum * CLUSTER_COLUMNS * NUM_GLB_PSUM * ROUTER_MODES_PSUM + g_psum * ROUTER_MODES_PSUM + 2] == 0) & (CLUSTER_ROWS != 1)));
                 end
@@ -483,10 +484,9 @@ module psum_pipeline #(
                   if (router_mode_psum[cc_psum * NUM_GLB_PSUM * ROUTER_MODES_PSUM + cr_psum * CLUSTER_COLUMNS * NUM_GLB_PSUM * ROUTER_MODES_PSUM + g_psum * ROUTER_MODES_PSUM * 2 + 2] == 1 | (CLUSTER_ROWS == 1)) begin
                     psum_buffer_addr_array[cc_psum][cr_psum][g_psum] <= psum_buffer_addr_array[cc_psum][cr_psum][g_psum] + 1;
                   end
-                  // g_psum indexes GLB pairs (loop bound (NUM_GLB_PSUM+1)/2), so
-                  // the stride into the full NUM_GLB_PSUM-wide router field
-                  // must be g_psum*ROUTER_MODES_PSUM*2, matching every other
-                  // use of this bit-2 check in this state (lines above/below).
+                  // g_psum indexes GLB pairs (loop bound (NUM_GLB_PSUM+1)/2), so the stride into the
+                  // NUM_GLB_PSUM-wide mode field is ROUTER_MODES_PSUM * 2; the pair is checked by its
+                  // first GLB.
                   if ((fsm_psum_cycle != 0) & ((router_mode_psum[(cc_psum * NUM_GLB_PSUM * ROUTER_MODES_PSUM) + (cr_psum * CLUSTER_COLUMNS * NUM_GLB_PSUM * ROUTER_MODES_PSUM) + (g_psum * ROUTER_MODES_PSUM * 2) + 2] == 1) | (CLUSTER_ROWS == 1))) begin
                     psum_enable_i_reg[cc_psum*NUM_GLB_PSUM+cr_psum*CLUSTER_COLUMNS*NUM_GLB_PSUM+g_psum * 2] <= 1;
                     psum_enable_i_reg[cc_psum*NUM_GLB_PSUM+cr_psum*CLUSTER_COLUMNS*NUM_GLB_PSUM+g_psum * 2 + 1] <= 1;
