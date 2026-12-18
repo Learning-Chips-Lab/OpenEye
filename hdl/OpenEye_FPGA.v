@@ -284,7 +284,7 @@ module OpenEye_FPGA #(
     input rst_ni,
 
     //Input DMA
-    output reg                      ready_dma_o,
+    output wire                     ready_dma_o,
     input      [DMA_BITWIDTH-1 : 0] data_dma_i,
     input                           enable_dma_i,
 
@@ -328,12 +328,15 @@ module OpenEye_FPGA #(
   // DMA Input Pipeline Register
   // One register stage on the DMA input interface.  This breaks the combinatorial
   // path from the DMA bus into the FSM and improves timing closure on FPGA.
-  // A transfer on the DMA input occurs when enable_dma_i_reg AND ready_dma_o are
-  // both high in the same cycle (simple valid/ready handshake).
+  // A transfer on the DMA input occurs when enable_dma_i AND ready_dma_o are
+  // both high at a clock edge (AXI-Stream handshake). enable_dma_i_reg marks
+  // the cycle after such a transfer, data_dma_i_reg holds its word. A word
+  // the host offers while ready_dma_o is low is not taken.
   //#######################
 
   reg [DMA_BITWIDTH-1:0] data_dma_i_reg;  // Registered DMA input data word (64 b). Sampled each cycle.
-  reg                    enable_dma_i_reg; // Registered DMA input valid flag.
+  reg                    enable_dma_i_reg; // A DMA word was transferred at the last clock edge.
+  reg                    ready_dma_r;      // Ready of the main FSM; ready_dma_o also drops after the last word of a layer.
 
   // Process: DMA input registration
   // Latches data_dma_i and enable_dma_i on every rising clock edge so that
@@ -344,7 +347,7 @@ module OpenEye_FPGA #(
       enable_dma_i_reg <= 0;
     end else begin
       data_dma_i_reg   <= data_dma_i;
-      enable_dma_i_reg <= enable_dma_i;
+      enable_dma_i_reg <= enable_dma_i & ready_dma_o;
     end
   end
 
@@ -1260,6 +1263,12 @@ end
   // reset_cycle: a flag set by any state when a layer-internal iteration
   //   needs to restart (e.g. multi-pass weight reuse); clears most counters.
   // -----------------------------------------------------------------------
+  // ready_dma_r drops one cycle after the last quantization word has arrived.
+  // Drop ready_dma_o already in that cycle, so the host cannot transfer the
+  // first word of the next layer while the FSM leaves GET_QUANTIZE.
+  wire last_quant_word = (fsm_current_state == GET_QUANTIZE) & (fsm_cycle == QUANT_TRANS_CYCLES - 1) & enable_dma_i_reg;
+  assign ready_dma_o = ready_dma_r & !last_quant_word;
+
   always @(posedge clk_i, negedge rst_n) begin
     if (!rst_n) begin
       status_reg_enable_reg              <= 0;
@@ -1267,7 +1276,7 @@ end
       fsm_last_state                     <= IDLE;
       fsm_current_state                  <= GET_PARAMETERS;
       compute_mask_reg                   <= 0;
-      ready_dma_o                        <= 0;
+      ready_dma_r                        <= 0;
       iact_buffer_data_w                 <= 0;
       wght_buffer_wr_addr                <= 0;
       wght_buffer_en_w                   <= 0;
@@ -1348,7 +1357,7 @@ end
         // -------------------------------------------------------------------
         GET_PARAMETERS: begin
           status_reg_enable_reg        <= 1;
-          ready_dma_o                  <= 1;
+          ready_dma_r                  <= 1;
           reset_cycle                  <= 1;
           iact_to_psum_trans_counter   <= 0;
           iact_to_psum_x_pos_counter   <= 0;
@@ -1430,7 +1439,7 @@ end
         // -------------------------------------------------------------------
         GET_ROUTER_CONFIG: begin
           status_reg_enable_reg <= 0;
-          ready_dma_o           <= 1;
+          ready_dma_r           <= 1;
           if (enable_dma_i_reg) begin
             fsm_cycle <= fsm_cycle + 1;
             if(fsm_cycle == FSM_CEIL_IACT_RTR_CCLS + FSM_CEIL_WGHT_RTR_CCLS + FSM_CEIL_PSUM_RTR_CCLS - 1 | (CLUSTERS == 1)) begin
@@ -1471,7 +1480,7 @@ end
         // -------------------------------------------------------------------
         GET_IACT: begin
           status_reg_enable_reg <= 0;
-          ready_dma_o           <= 1;
+          ready_dma_r           <= 1;
           for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
             iact_buffer_en_w[a] <= 0;
           end
@@ -1520,7 +1529,7 @@ end
         // -------------------------------------------------------------------
         GET_WGHT: begin
           status_reg_enable_reg <= 0;
-          ready_dma_o           <= 1;
+          ready_dma_r           <= 1;
           for (a = 0; a < IACT_RAM_CELLS; a=a+1) begin
             iact_buffer_en_w[a] <= 0;
           end
@@ -1561,9 +1570,11 @@ end
         // -------------------------------------------------------------------
         GET_BIAS: begin
           status_reg_enable_reg <= 0;
-          ready_dma_o           <= 1;
+          ready_dma_r           <= 1;
           wght_buffer_en_w      <= 0;
-          if (fsm_psum_cycle == {{(CYCLE_WIDTH-TRANS_PSUM_WIDTH){1'b0}}, trans_cycles_psum} - 1) begin
+          // Only with the last bias word itself: after a gap in the stream
+          // the next word would otherwise go to GET_QUANTIZE.
+          if ((fsm_psum_cycle == {{(CYCLE_WIDTH-TRANS_PSUM_WIDTH){1'b0}}, trans_cycles_psum} - 1) & enable_dma_i_reg) begin
             fsm_last_state         <= GET_BIAS;
             fsm_current_state      <= GET_QUANTIZE;
             fsm_cycle              <= 0;
@@ -1589,7 +1600,7 @@ end
         // -------------------------------------------------------------------
         GET_QUANTIZE: begin
           choose_iact_buffer         <= choose_iact_buffer_input;
-          ready_dma_o        <= 1;
+          ready_dma_r        <= 1;
           wght_buffer_en_w   <= 0;
           // GET_BIAS and GET_WGHT do this too, but may be skipped.
           wght_buffer_wr_addr <= 0;
@@ -1602,7 +1613,7 @@ end
             end
           end
           if ((fsm_cycle == QUANT_TRANS_CYCLES - 1) & enable_dma_i_reg) begin
-            ready_dma_o           <= 0;
+            ready_dma_r           <= 0;
             fsm_cycle             <= 0;
             fsm_last_state        <= GET_QUANTIZE;
             fsm_current_state     <= START_CONVERTER;

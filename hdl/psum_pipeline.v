@@ -353,6 +353,7 @@ module psum_pipeline #(
               end
             end
             fsm_x_cl_psum <= 0;
+            psum_cycle_count <= 0;
           end
           if (GET_BIAS == fsm_current_state) begin
             if (enable_dma_i_reg) begin
