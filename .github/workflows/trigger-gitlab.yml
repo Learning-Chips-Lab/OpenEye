@@ -21,14 +21,23 @@ jobs:
         run: |
           set -euo pipefail
 
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
           status=$(
-            printf '%s' "$GITLAB_TRIGGER_TOKEN" |
-              curl --silent --output /dev/null --write-out '%{http_code}' \
+            jq -cn '{
+              token: env.GITLAB_TRIGGER_TOKEN,
+              ref: env.GITLAB_TRIGGER_REF,
+              repository: {full_name: env.GITHUB_REPOSITORY},
+              after: env.GITHUB_SHA
+            }' |
+              curl --silent --output "$response" --write-out '%{http_code}' \
                 --proto '=https' \
-                --data-urlencode 'token@-' \
-                --data-urlencode "ref=$GITLAB_TRIGGER_REF" \
+                --header 'Content-Type: application/json' \
+                --data-binary @- \
                 "$GITLAB_TRIGGER_URL"
           )
 
           echo "GitLab returned HTTP $status"
           test "$status" = "201"
+          pipeline_id=$(jq -er '.id | select(type == "number" and . > 0)' "$response")
+          echo "GitLab pipeline $pipeline_id for GitHub commit $GITHUB_SHA"
